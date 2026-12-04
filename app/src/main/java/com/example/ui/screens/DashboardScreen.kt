@@ -168,7 +168,9 @@ fun DashboardScreen(
 
           if (!uiState.oidcFinalUrl.isNullOrBlank()) {
             SessionValueRow(
-              label = "Meta OIDC Redirect Target",
+              label =
+                if (uiState.isAccessWaitlist) "Meta OIDC Target (Geo-Gated / Waitlist)"
+                else "Meta OIDC Redirect Target (Active)",
               value = uiState.oidcFinalUrl,
               onCopy = { clipboard.setText(AnnotatedString(uiState.oidcFinalUrl)) },
             )

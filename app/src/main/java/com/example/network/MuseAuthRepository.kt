@@ -29,6 +29,7 @@ class MuseAuthRepository(context: Context) {
   private val json = Json {
     ignoreUnknownKeys = true
     encodeDefaults = true
+    explicitNulls = false
     isLenient = true
   }
 
@@ -38,10 +39,13 @@ class MuseAuthRepository(context: Context) {
   private var waterfallId: String = loadOrCreateWaterfallId()
 
   @Volatile
-  private var htmlExtractedCsrf: String? = prefs.getString(KEY_HTML_CSRF, null)
+  private var nativeCsrfToken: String? = prefs.getString(KEY_NATIVE_CSRF, null)
 
   @Volatile
-  private var currentFlow: String = "login"
+  private var lastLandingReferer: String = "$BASE_MUSE_URL/"
+
+  @Volatile
+  private var lastPostAuthReferer: String = "$BASE_MUSE_URL/"
 
   private val headerInterceptor = Interceptor { chain ->
     val original = chain.request()
@@ -52,19 +56,28 @@ class MuseAuthRepository(context: Context) {
         .header("Accept-Language", "en-US,en;q=0.9")
 
     if (isMuseHost(original.url)) {
-      val isApiCall = original.url.encodedPath.startsWith("/api/")
+      val path = original.url.encodedPath
+      val isApiCall = path.startsWith("/api/")
       if (isApiCall) {
         builder.header("Origin", BASE_MUSE_URL)
-        builder.header("Referer", "$BASE_MUSE_URL/")
-        builder.header("x-hatch-waterfall-id", waterfallId)
-        builder.header("x-hatch-caa-reg-entry-point", ENTRY_POINT)
-
-        val csrf = resolveActiveCsrfToken()
-        if (!csrf.isNullOrBlank()) {
-          builder.header("x-hatch-csrf-token", csrf)
+        if (original.header("Referer") == null) {
+          builder.header("Referer", "$BASE_MUSE_URL/")
         }
+
+        val isAuthApi = path.startsWith("/api/auth/")
+        if (isAuthApi && !path.endsWith("/caa-events")) {
+          builder.header("x-hatch-waterfall-id", waterfallId)
+          if (!path.endsWith("/restart") && !path.endsWith("/save-account") && !path.endsWith("/check")) {
+            builder.header("x-hatch-caa-reg-entry-point", ENTRY_POINT)
+          }
+          val csrf = resolveActiveCsrfToken()
+          if (!csrf.isNullOrBlank() && !path.endsWith("/restart") && !path.endsWith("/save-account") && !path.endsWith("/check")) {
+            builder.header("x-hatch-csrf-token", csrf)
+          }
+        }
+
         if (original.header("Accept") == null) {
-          builder.header("Accept", "application/json, text/plain, */*")
+          builder.header("Accept", "*/*")
         }
       }
     }
@@ -89,9 +102,16 @@ class MuseAuthRepository(context: Context) {
 
   fun getWaterfallId(): String = waterfallId
 
-  fun resolveActiveCsrfToken(): String? =
-    cookieJar.getCookieValue("hatch_native_auth_csrf", "muse.ai")?.takeIf { it.isNotBlank() }
-      ?: htmlExtractedCsrf?.takeIf { it.isNotBlank() }
+  /**
+   * x-hatch-csrf-token header uses the unsigned csrf_token returned by
+   * POST /api/auth/native/restart (which matches the prefix before '.' in hatch_native_auth_csrf).
+   */
+  fun resolveActiveCsrfToken(): String? {
+    val stored = nativeCsrfToken?.takeIf { it.isNotBlank() }
+    if (stored != null) return stored
+    val cookieVal = cookieJar.getCookieValue("hatch_native_auth_csrf", "muse.ai") ?: return null
+    return cookieVal.substringBefore(".").takeIf { it.isNotBlank() }
+  }
 
   fun getSavedFrlAccountId(): String? = prefs.getString(KEY_FRL_ACCOUNT_ID, null)
 
@@ -99,7 +119,9 @@ class MuseAuthRepository(context: Context) {
 
   fun clearSession() {
     cookieJar.clearAll()
-    htmlExtractedCsrf = null
+    nativeCsrfToken = null
+    lastLandingReferer = "$BASE_MUSE_URL/"
+    lastPostAuthReferer = "$BASE_MUSE_URL/"
     waterfallId = UUID.randomUUID().toString()
     prefs.edit().clear().putString(KEY_WATERFALL_ID, waterfallId).apply()
   }
@@ -109,30 +131,39 @@ class MuseAuthRepository(context: Context) {
   }
 
   /**
-   * Step 0: GET https://muse.ai/ to populate datr, hatch_native_auth_csrf,
-   * hatch_native_auth_temp, hatch_native_auth_device and extract CSRF token.
+   * Step 0:
+   * 1) GET https://muse.ai/ (follows aymh redirect chain to https://muse.ai/?aymh_complete=1)
+   * 2) POST https://muse.ai/api/auth/native/restart with {} to obtain csrf_token and set
+   *    hatch_native_auth_csrf, hatch_native_auth_temp, hatch_native_auth_device, hatch_native_auth_state.
+   * 3) Emit contactpoint_page_shown telemetry to /api/auth/caa-events.
    */
-  suspend fun initializeSession(): ApiCallOutcome<String?> =
+  suspend fun initializeSession(): ApiCallOutcome<RestartAuthResponse> =
     withContext(Dispatchers.IO) {
-      fetchPageForCsrf("$BASE_MUSE_URL/")
-    }
-
-  private fun fetchPageForCsrf(url: String): ApiCallOutcome<String?> {
-    val outcome = executeGetPage(url)
-    if (outcome is ApiCallOutcome.Failure && outcome.error.statusCode == 103) {
-      val redirectUrl =
-        Regex("""href=["']([^"']+)["']""")
-          .find(outcome.error.rawBody)
-          ?.groupValues
-          ?.getOrNull(1)
-      if (!redirectUrl.isNullOrBlank()) {
-        return executeGetPage(redirectUrl)
+      val landingOutcome = fetchLandingPage("$BASE_MUSE_URL/")
+      if (landingOutcome is ApiCallOutcome.Failure) {
+        return@withContext landingOutcome
       }
-    }
-    return outcome
-  }
 
-  private fun executeGetPage(url: String): ApiCallOutcome<String?> {
+      val restartOutcome = callNativeRestart()
+      if (restartOutcome is ApiCallOutcome.Success) {
+        fetchConsentStatus()
+        postCaaEvents(
+          listOf(
+            CaaEventItem(
+              table = "caa_login_client_events_rl",
+              eventName = "contactpoint_page_shown",
+              eventCategory = "contactpoint_page_interaction",
+              eventFlow = "login_manual",
+              eventStep = "contactpoint",
+              waterfallId = waterfallId,
+            )
+          )
+        )
+      }
+      restartOutcome
+    }
+
+  private fun fetchLandingPage(url: String): ApiCallOutcome<String> {
     val request =
       Request.Builder()
         .url(url)
@@ -143,29 +174,87 @@ class MuseAuthRepository(context: Context) {
         )
         .build()
 
-    return executeRawCall(url, request) { code, bodyText ->
-      val cookieCsrf = cookieJar.getCookieValue("hatch_native_auth_csrf", "muse.ai")
-      val parsedHtmlCsrf = extractCsrfFromHtml(bodyText)
-      val resolved = cookieCsrf ?: parsedHtmlCsrf
-      if (!parsedHtmlCsrf.isNullOrBlank()) {
-        htmlExtractedCsrf = parsedHtmlCsrf
-        prefs.edit().putString(KEY_HTML_CSRF, parsedHtmlCsrf).apply()
+    val outcome =
+      try {
+        client.newCall(request).execute().use { response ->
+          val bodyText = response.body?.string().orEmpty()
+          val finalUrl = response.request.url.toString()
+          if (response.isSuccessful) {
+            lastLandingReferer = finalUrl
+            ApiCallOutcome.Success(finalUrl, response.code, bodyText)
+          } else {
+            ApiCallOutcome.Failure(
+              MuseApiErrorDetail(
+                endpoint = url,
+                statusCode = response.code,
+                statusMessage = response.message.ifBlank { "HTTP ${response.code}" },
+                rawBody = bodyText.ifBlank { "(empty response body)" },
+              )
+            )
+          }
+        }
+      } catch (e: IOException) {
+        ApiCallOutcome.Failure(
+          MuseApiErrorDetail(
+            endpoint = url,
+            statusCode = null,
+            statusMessage = e.javaClass.simpleName,
+            rawBody = e.message ?: e.toString(),
+          )
+        )
       }
-      ApiCallOutcome.Success(resolved, code, bodyText)
+
+    if (outcome is ApiCallOutcome.Failure && outcome.error.statusCode == 103) {
+      val redirectUrl =
+        Regex("""href=["']([^"']+)["']""")
+          .find(outcome.error.rawBody)
+          ?.groupValues
+          ?.getOrNull(1)
+      if (!redirectUrl.isNullOrBlank()) {
+        return fetchLandingPage(redirectUrl)
+      }
+    }
+    return outcome
+  }
+
+  private fun callNativeRestart(): ApiCallOutcome<RestartAuthResponse> {
+    val url = "$BASE_MUSE_URL/api/auth/native/restart"
+    val request =
+      Request.Builder()
+        .url(url)
+        .post("{}".toRequestBody(jsonMediaType))
+        .header("Content-Type", "application/json")
+        .header("Referer", lastLandingReferer)
+        .build()
+
+    return executeRawCall(url, request) { code, bodyText ->
+      val parsed =
+        runCatching { json.decodeFromString<RestartAuthResponse>(bodyText) }
+          .getOrElse { RestartAuthResponse() }
+      val token =
+        parsed.csrfToken?.takeIf { it.isNotBlank() }
+          ?: cookieJar.getCookieValue("hatch_native_auth_csrf", "muse.ai")?.substringBefore(".")
+      if (!token.isNullOrBlank()) {
+        nativeCsrfToken = token
+        prefs.edit().putString(KEY_NATIVE_CSRF, token).apply()
+      }
+      ApiCallOutcome.Success(parsed, code, bodyText)
     }
   }
 
   /**
-   * Step 1: POST https://muse.ai/api/auth/native/send-otp + CAA telemetry events.
+   * Step 1: POST https://muse.ai/api/auth/native/send-otp + real CAA telemetry events.
    */
   suspend fun sendOtp(email: String, region: String): ApiCallOutcome<SendOtpResponse> =
     withContext(Dispatchers.IO) {
       val trimmedEmail = email.trim()
       prefs.edit().putString(KEY_SAVED_EMAIL, trimmedEmail).apply()
 
-      // Ensure initial cookies exist if CookieJar is empty
-      if (cookieJar.getAllCookiesSnapshot().isEmpty()) {
-        initializeSession()
+      if (resolveActiveCsrfToken().isNullOrBlank()) {
+        val initOutcome = initializeSession()
+        if (initOutcome is ApiCallOutcome.Failure) {
+          return@withContext initOutcome
+        }
       }
 
       val payload = json.encodeToString(SendOtpRequest(contactPoint = trimmedEmail, region = region))
@@ -182,28 +271,130 @@ class MuseAuthRepository(context: Context) {
           val parsed =
             runCatching { json.decodeFromString<SendOtpResponse>(bodyText) }
               .getOrElse { SendOtpResponse() }
-          currentFlow = parsed.flow ?: "login"
           ApiCallOutcome.Success(parsed, code, bodyText)
         }
 
-      // Send real CAA telemetry events as specified
-      postCaaEvent("contactpoint_continue_clicked")
+      postCaaEvents(
+        listOf(
+          CaaEventItem(
+            table = "caa_login_client_events_rl",
+            eventName = "contactpoint_continue_clicked",
+            eventCategory = "contactpoint_page_interaction",
+            eventFlow = "login_manual",
+            eventStep = "contactpoint",
+            contactPointType = "EMAIL_ADDRESS",
+            waterfallId = waterfallId,
+          )
+        )
+      )
+
       if (outcome is ApiCallOutcome.Success) {
-        postCaaEvent("otp_page_shown")
+        val isRegister = outcome.data.flow == "register" || outcome.data.hasMuseAccount == false
+        val events =
+          if (isRegister) {
+            listOf(
+              CaaEventItem(
+                table = "caa_login_client_events_rl",
+                eventName = "password_saving_start",
+                eventCategory = "impression",
+                eventFlow = "ntm",
+                eventStep = "otp",
+                extraClientData = mapOf("is_native" to "1", "is_checked" to "1"),
+                waterfallId = waterfallId,
+              ),
+              CaaEventItem(
+                table = "caa_acquisition_client_events_rl",
+                eventName = "registration_flow_state",
+                state = "registration_start",
+                eventCategory = "registration_funnel",
+                eventStep = "contactpoint",
+                eventFlow = "ntm",
+                entryPoint = ENTRY_POINT,
+                contactPointType = "EMAIL_ADDRESS",
+                extraClientData = mapOf("is_native" to "1", "flow_source" to "server"),
+                waterfallId = waterfallId,
+              ),
+              CaaEventItem(
+                table = "caa_acquisition_client_events_rl",
+                eventName = "confirmation_flow_state",
+                state = "confirmation_start",
+                eventCategory = "confirmation_funnel",
+                eventStep = "confirmation",
+                contactPointType = "EMAIL_ADDRESS",
+                extraClientData = mapOf("is_native" to "1", "flow_source" to "server"),
+                eventFlow = "ntm",
+                entryPoint = ENTRY_POINT,
+                waterfallId = waterfallId,
+              ),
+            )
+          } else {
+            listOf(
+              CaaEventItem(
+                table = "caa_login_client_events_rl",
+                eventName = "otp_page_shown",
+                eventCategory = "otp_page_interaction",
+                eventFlow = "login_manual",
+                eventStep = "otp",
+                contactPointType = "EMAIL_ADDRESS",
+                waterfallId = waterfallId,
+              )
+            )
+          }
+        postCaaEvents(events)
       }
       outcome
     }
 
   /**
-   * Step 2: POST https://muse.ai/api/auth/native/confirm-otp + CAA telemetry events.
+   * Step 2: POST https://muse.ai/api/auth/native/confirm-otp
+   * Existing accounts return auth_meta_session immediately.
+   * New accounts return registration_state="completion_required" + tos.content_version.
    */
   suspend fun confirmOtp(
     otpCode: String,
     rememberDevice: Boolean,
+    isRegisterFlow: Boolean,
   ): ApiCallOutcome<ConfirmOtpResponse> =
     withContext(Dispatchers.IO) {
-      postCaaEvent("login_button_clicked")
-      postCaaEvent("login_attempt")
+      if (isRegisterFlow) {
+        postCaaEvents(
+          listOf(
+            CaaEventItem(
+              table = "caa_acquisition_client_events_rl",
+              eventName = "confirmation_flow_state",
+              state = "confirmation_next",
+              eventCategory = "confirmation_funnel",
+              eventStep = "confirmation",
+              contactPointType = "EMAIL_ADDRESS",
+              extraClientData = mapOf("is_native" to "1", "flow_source" to "server"),
+              eventFlow = "ntm",
+              entryPoint = ENTRY_POINT,
+              waterfallId = waterfallId,
+            )
+          )
+        )
+      } else {
+        postCaaEvents(
+          listOf(
+            CaaEventItem(
+              table = "caa_login_client_events_rl",
+              eventName = "login_button_clicked",
+              eventCategory = "login_interaction",
+              eventFlow = "login_manual",
+              eventStep = "otp",
+              waterfallId = waterfallId,
+            ),
+            CaaEventItem(
+              table = "caa_login_client_events_rl",
+              eventName = "login_attempt",
+              eventCategory = "login_attempt",
+              eventFlow = "login_manual",
+              eventStep = "otp",
+              waterfallId = waterfallId,
+            ),
+          )
+        )
+      }
 
       val payload =
         json.encodeToString(
@@ -235,16 +426,174 @@ class MuseAuthRepository(context: Context) {
         }
 
       if (outcome is ApiCallOutcome.Success) {
-        postCaaEvent("login_success")
+        val data = outcome.data
+        if (data.registrationState == "completion_required") {
+          postCaaEvents(
+            listOf(
+              CaaEventItem(
+                table = "caa_acquisition_client_events_rl",
+                eventName = "confirmation_flow_state",
+                state = "confirmation_success",
+                eventCategory = "confirmation_funnel",
+                eventStep = "confirmation",
+                contactPointType = "EMAIL_ADDRESS",
+                extraClientData = mapOf("is_native" to "1", "flow_source" to "server"),
+                eventFlow = "ntm",
+                entryPoint = ENTRY_POINT,
+                waterfallId = waterfallId,
+              )
+            )
+          )
+          postCaaEvents(
+            listOf(
+              CaaEventItem(
+                table = "caa_acquisition_client_events_rl",
+                eventName = "registration_flow_state",
+                state = "birthday_start",
+                eventCategory = "registration_funnel",
+                eventStep = "birthday",
+                eventFlow = "ntm",
+                entryPoint = ENTRY_POINT,
+                waterfallId = waterfallId,
+              )
+            )
+          )
+        } else if (data.authMetaSession != null) {
+          postCaaEvents(
+            listOf(
+              CaaEventItem(
+                table = "caa_login_client_events_rl",
+                eventName = "login_success",
+                eventCategory = "login_success",
+                eventFlow = "login_manual",
+                eventStep = "otp",
+                loggedInIdentifier = data.authMetaSession.frlAccountId,
+                waterfallId = waterfallId,
+              )
+            )
+          )
+        }
       }
       outcome
     }
 
   /**
+   * Step 2B (Sign-up flow for new emails):
+   * POST https://muse.ai/api/auth/native/register-completion
+   */
+  suspend fun completeRegistration(
+    firstName: String,
+    lastName: String,
+    dateOfBirth: String,
+    tosContentVersion: String,
+    rememberDevice: Boolean,
+  ): ApiCallOutcome<ConfirmOtpResponse> =
+    withContext(Dispatchers.IO) {
+      val payload =
+        json.encodeToString(
+          RegisterCompletionRequest(
+            dateOfBirth = dateOfBirth.trim(),
+            firstName = firstName.trim(),
+            lastName = lastName.trim(),
+            tosContentVersion = tosContentVersion,
+            rememberDevice = rememberDevice,
+          )
+        )
+      val url = "$BASE_MUSE_URL/api/auth/native/register-completion"
+      val request =
+        Request.Builder()
+          .url(url)
+          .post(payload.toRequestBody(jsonMediaType))
+          .header("Content-Type", "application/json")
+          .build()
+
+      val outcome =
+        executeRawCall(url, request) { code, bodyText ->
+          val parsed =
+            runCatching { json.decodeFromString<ConfirmOtpResponse>(bodyText) }
+              .getOrElse { ConfirmOtpResponse() }
+          val accountId = parsed.authMetaSession?.frlAccountId
+          if (!accountId.isNullOrBlank()) {
+            prefs.edit().putString(KEY_FRL_ACCOUNT_ID, accountId).apply()
+          }
+          ApiCallOutcome.Success(parsed, code, bodyText)
+        }
+
+      postCaaEvents(
+        listOf(
+          CaaEventItem(
+            table = "caa_acquisition_client_events_rl",
+            eventName = "registration_flow_state",
+            state = "birthday_next",
+            eventCategory = "registration_funnel",
+            eventStep = "birthday",
+            eventFlow = "ntm",
+            entryPoint = ENTRY_POINT,
+            waterfallId = waterfallId,
+          ),
+          CaaEventItem(
+            table = "caa_acquisition_client_events_rl",
+            eventName = "registration_flow_state",
+            state = "create_attempt",
+            eventCategory = "registration_funnel",
+            eventStep = "account_creation",
+            eventFlow = "ntm",
+            entryPoint = ENTRY_POINT,
+            contactPointType = "EMAIL_ADDRESS",
+            waterfallId = waterfallId,
+          ),
+        )
+      )
+
+      if (outcome is ApiCallOutcome.Success) {
+        val createdId = outcome.data.authMetaSession?.frlAccountId
+        postCaaEvents(
+          listOf(
+            CaaEventItem(
+              table = "caa_acquisition_client_events_rl",
+              eventName = "registration_flow_state",
+              state = "create_success",
+              eventCategory = "registration_funnel",
+              eventStep = "account_creation",
+              eventFlow = "ntm",
+              entryPoint = ENTRY_POINT,
+              contactPointType = "EMAIL_ADDRESS",
+              createdUserId = createdId,
+              waterfallId = waterfallId,
+            ),
+            CaaEventItem(
+              table = "caa_login_client_events_rl",
+              eventName = "login_success",
+              eventCategory = "login_success",
+              eventFlow = "ntm",
+              eventStep = "tos",
+              extraClientData =
+                mapOf(
+                  "is_native" to "1",
+                  "login_source" to "Registration",
+                  "login_credential_type" to "new_account",
+                  "is_2fa" to "false",
+                ),
+              loggedInIdentifier = createdId,
+              waterfallId = waterfallId,
+            ),
+          )
+        )
+      }
+      outcome
+    }
+
+  data class MetaBootstrapResult(
+    val statusCode: Int,
+    val finalUrl: String,
+    val isAccessWaitlist: Boolean,
+  )
+
+  /**
    * Step 3: POST https://auth.meta.com/hatch/session/bootstrap/ with frl_access_token
    * following 302 redirect to https://auth.meta.com/oidc/callback/?code=...&state=... and back to muse.ai.
    */
-  suspend fun bootstrapMetaSession(frlAccessToken: String): ApiCallOutcome<Pair<Int, String>> =
+  suspend fun bootstrapMetaSession(frlAccessToken: String): ApiCallOutcome<MetaBootstrapResult> =
     withContext(Dispatchers.IO) {
       val url = "$META_AUTH_URL/hatch/session/bootstrap/"
       val formBody = FormBody.Builder().add("frl_access_token", frlAccessToken).build()
@@ -263,7 +612,20 @@ class MuseAuthRepository(context: Context) {
           val bodyText = response.body?.string().orEmpty()
           val finalUrl = response.request.url.toString()
           if (response.isSuccessful) {
-            ApiCallOutcome.Success(response.code to finalUrl, response.code, bodyText)
+            lastPostAuthReferer = finalUrl
+            val isWaitlist =
+              finalUrl.contains("/access", ignoreCase = true) ||
+                bodyText.contains(""""isGeoGated":true""") ||
+                bodyText.contains("Join the waitlist for Muse", ignoreCase = true)
+            ApiCallOutcome.Success(
+              MetaBootstrapResult(
+                statusCode = response.code,
+                finalUrl = finalUrl,
+                isAccessWaitlist = isWaitlist,
+              ),
+              response.code,
+              bodyText,
+            )
           } else {
             ApiCallOutcome.Failure(
               MuseApiErrorDetail(
@@ -303,7 +665,15 @@ class MuseAuthRepository(context: Context) {
       label = "Save Account",
       method = "POST",
       url = "$BASE_MUSE_URL/api/auth/save-account",
-      jsonBody = "{}",
+      jsonBody = null,
+    )
+
+  suspend fun checkAuthAdmission(): PostLoginCallResult =
+    executePostLoginEndpoint(
+      label = "Auth Check",
+      method = "POST",
+      url = "$BASE_MUSE_URL/api/auth/check",
+      jsonBody = null,
     )
 
   suspend fun statefulSharing(): PostLoginCallResult =
@@ -334,17 +704,9 @@ class MuseAuthRepository(context: Context) {
     )
   }
 
-  private suspend fun postCaaEvent(eventName: String) {
+  private fun postCaaEvents(events: List<CaaEventItem>) {
     val url = "$BASE_MUSE_URL/api/auth/caa-events"
-    val payload =
-      json.encodeToString(
-        CaaEventRequest(
-          event = eventName,
-          entryPoint = ENTRY_POINT,
-          waterfallId = waterfallId,
-          flow = currentFlow,
-        )
-      )
+    val payload = json.encodeToString(CaaEventsBatchRequest(events = events))
     val request =
       Request.Builder()
         .url(url)
@@ -366,10 +728,14 @@ class MuseAuthRepository(context: Context) {
     jsonBody: String?,
   ): PostLoginCallResult =
     withContext(Dispatchers.IO) {
-      val builder = Request.Builder().url(url)
+      val builder = Request.Builder().url(url).header("Referer", lastPostAuthReferer)
       if (method == "POST") {
-        builder.post((jsonBody ?: "{}").toRequestBody(jsonMediaType))
-        builder.header("Content-Type", "application/json")
+        if (jsonBody != null) {
+          builder.post(jsonBody.toRequestBody(jsonMediaType))
+          builder.header("Content-Type", "application/json")
+        } else {
+          builder.post(ByteArray(0).toRequestBody(null, 0, 0))
+        }
       } else {
         builder.get()
       }
@@ -434,23 +800,6 @@ class MuseAuthRepository(context: Context) {
     }
   }
 
-  private fun extractCsrfFromHtml(html: String): String? {
-    if (html.isBlank()) return null
-    val patterns =
-      listOf(
-        Regex("""hatch_native_auth_csrf["']?\s*[:=]\s*["']([A-Za-z0-9_\-:.]+)["']"""),
-        Regex("""\\?"csrf_token\\?"\s*:\s*\\?"([^"\\]+)\\?""""),
-        Regex("""\\?"csrfToken\\?"\s*:\s*\\?"([^"\\]+)\\?""""),
-        Regex("""<meta[^>]+name=["']csrf-token["'][^>]+content=["']([^"']+)["']"""),
-        Regex("""<meta[^>]+content=["']([^"']+)["'][^>]+name=["']csrf-token["']"""),
-      )
-    for (regex in patterns) {
-      val match = regex.find(html)?.groupValues?.getOrNull(1)
-      if (!match.isNullOrBlank()) return match
-    }
-    return null
-  }
-
   private fun isMuseHost(url: HttpUrl): Boolean =
     url.host.equals("muse.ai", ignoreCase = true) ||
       url.host.endsWith(".muse.ai", ignoreCase = true)
@@ -472,7 +821,7 @@ class MuseAuthRepository(context: Context) {
 
     private const val PREFS_SESSION = "muse_auth_session_meta"
     private const val KEY_WATERFALL_ID = "waterfall_id"
-    private const val KEY_HTML_CSRF = "html_csrf"
+    private const val KEY_NATIVE_CSRF = "native_csrf"
     private const val KEY_FRL_ACCOUNT_ID = "frl_account_id"
     private const val KEY_SAVED_EMAIL = "saved_email"
   }

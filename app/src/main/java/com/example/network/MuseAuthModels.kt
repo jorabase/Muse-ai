@@ -2,7 +2,41 @@ package com.example.network
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
+
+@Serializable
+data class TosClausePart(
+  val text: String = "",
+  val token: String? = null,
+)
+
+@Serializable
+data class TosDocumentLink(
+  val label: String = "",
+  val url: String = "",
+)
+
+@Serializable
+data class TosGroup(
+  val token: String = "",
+  val kind: String = "",
+  val title: String = "",
+  val body: String? = null,
+  val documents: List<TosDocumentLink> = emptyList(),
+)
+
+@Serializable
+data class TosInfo(
+  val clause: List<TosClausePart> = emptyList(),
+  val groups: List<TosGroup> = emptyList(),
+  @SerialName("content_version") val contentVersion: String? = null,
+)
+
+@Serializable
+data class RestartAuthResponse(
+  @SerialName("csrf_token") val csrfToken: String? = null,
+  @SerialName("flow_state") val flowState: String? = null,
+  val tos: TosInfo? = null,
+)
 
 @Serializable
 data class SendOtpRequest(
@@ -36,15 +70,41 @@ data class AuthMetaSession(
 data class ConfirmOtpResponse(
   @SerialName("redirect_to") val redirectTo: String? = null,
   @SerialName("auth_meta_session") val authMetaSession: AuthMetaSession? = null,
+  @SerialName("registration_state") val registrationState: String? = null,
+  @SerialName("requires_name") val requiresName: Boolean? = null,
+  @SerialName("masked_contact") val maskedContact: String? = null,
+  val tos: TosInfo? = null,
 )
 
 @Serializable
-data class CaaEventRequest(
-  val event: String,
-  @SerialName("entry_point") val entryPoint: String = "login_home",
+data class RegisterCompletionRequest(
+  @SerialName("date_of_birth") val dateOfBirth: String,
+  @SerialName("first_name") val firstName: String,
+  @SerialName("last_name") val lastName: String,
+  @SerialName("tos_content_version") val tosContentVersion: String,
+  @SerialName("remember_device") val rememberDevice: Boolean = true,
+)
+
+@Serializable
+data class CaaEventItem(
+  val table: String,
+  @SerialName("event_name") val eventName: String,
+  val state: String? = null,
+  @SerialName("event_category") val eventCategory: String,
+  @SerialName("event_flow") val eventFlow: String,
+  @SerialName("event_step") val eventStep: String,
+  @SerialName("entry_point") val entryPoint: String? = null,
+  @SerialName("contact_point_type") val contactPointType: String? = null,
+  @SerialName("created_user_id") val createdUserId: String? = null,
+  @SerialName("logged_in_identifier") val loggedInIdentifier: String? = null,
+  @SerialName("extra_client_data") val extraClientData: Map<String, String> = mapOf("is_native" to "1"),
   @SerialName("waterfall_id") val waterfallId: String,
-  val flow: String = "login",
-  val timestamp: Long = System.currentTimeMillis(),
+  @SerialName("client_time_ms") val clientTimeMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class CaaEventsBatchRequest(
+  val events: List<CaaEventItem>,
 )
 
 @Serializable
@@ -77,17 +137,6 @@ data class PostLoginCallResult(
   val isSuccess: Boolean
     get() = statusCode != null && statusCode in 200..299 && errorMessage == null
 }
-
-data class SessionMetadata(
-  val waterfallId: String,
-  val csrfToken: String? = null,
-  val email: String = "",
-  val region: String = "US",
-  val sendOtpResponse: SendOtpResponse? = null,
-  val confirmOtpResponse: ConfirmOtpResponse? = null,
-  val oidcFinalUrl: String? = null,
-  val oidcFinalStatusCode: Int? = null,
-)
 
 sealed interface ApiCallOutcome<out T> {
   data class Success<T>(val data: T, val statusCode: Int, val rawBody: String) : ApiCallOutcome<T>

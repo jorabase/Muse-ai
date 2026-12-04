@@ -20,8 +20,8 @@
     <string name="cd_sign_out">Sign out and clear cookies</string>
 
     <!-- Email Screen -->
-    <string name="email_screen_heading">Sign in to Muse</string>
-    <string name="email_screen_description">Connect directly to muse.ai production endpoints. Session initialization captures datr and hatch_native_auth_csrf before OTP dispatch.</string>
+    <string name="email_screen_heading">Sign in or Sign up</string>
+    <string name="email_screen_description">Connect directly to muse.ai production endpoints. Initialization loads muse.ai and runs POST /api/auth/native/restart to capture hatch_native_auth_csrf before OTP dispatch. Existing emails sign in; new emails continue to account sign-up.</string>
     <string name="email_label">Email address</string>
     <string name="email_placeholder">you@example.com</string>
     <string name="region_label">Region</string>
@@ -37,9 +37,17 @@
     <string name="otp_screen_description">We sent a verification code via /api/auth/native/send-otp to %1$s</string>
     <string name="otp_label">6-digit OTP code</string>
     <string name="remember_device_label">Remember this device</string>
-    <string name="btn_verify_otp">Confirm &amp; Bootstrap Session</string>
+    <string name="btn_verify_otp">Confirm &amp; Continue</string>
     <string name="btn_resend_otp">Resend OTP</string>
     <string name="btn_change_email">Change Email</string>
+
+    <!-- Register Completion Screen -->
+    <string name="register_screen_heading">Complete your Meta Account</string>
+    <string name="register_screen_description">This email is not registered yet (flow=register). Enter your name and date of birth (YYYY-MM-DD) to create your account via /api/auth/native/register-completion.</string>
+    <string name="first_name_label">First name</string>
+    <string name="last_name_label">Last name</string>
+    <string name="dob_label">Date of birth (YYYY-MM-DD)</string>
+    <string name="btn_complete_signup">Create Account &amp; Bootstrap</string>
 
     <!-- Dashboard Screen -->
     <string name="dashboard_title">Active Session</string>

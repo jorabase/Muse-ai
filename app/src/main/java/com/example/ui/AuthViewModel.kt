@@ -11,6 +11,7 @@ import com.example.network.MuseAuthRepository
 import com.example.network.PostLoginCallResult
 import com.example.network.SendOtpResponse
 import com.example.network.StoredCookie
+import com.example.network.TosInfo
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -33,6 +34,7 @@ enum class InitPhase {
 enum class AuthStage {
   EMAIL,
   OTP,
+  REGISTER_COMPLETION,
   OIDC,
   DASHBOARD,
 }
@@ -41,6 +43,8 @@ sealed interface AuthNavEvent {
   data object ToEmail : AuthNavEvent
 
   data class ToOtp(val email: String) : AuthNavEvent
+
+  data object ToRegisterCompletion : AuthNavEvent
 
   data object ToDashboard : AuthNavEvent
 }
@@ -54,11 +58,18 @@ data class AuthUiState(
   val region: String = "US",
   val otpCode: String = "",
   val rememberDevice: Boolean = true,
+  val firstName: String = "",
+  val lastName: String = "",
+  val dateOfBirth: String = "",
   val sendOtpResponse: SendOtpResponse? = null,
   val confirmOtpResponse: ConfirmOtpResponse? = null,
+  val pendingTos: TosInfo? = null,
+  val requiresName: Boolean = true,
+  val maskedContact: String? = null,
   val frlAccountId: String? = null,
   val oidcFinalUrl: String? = null,
   val oidcFinalStatusCode: Int? = null,
+  val isAccessWaitlist: Boolean = false,
   val postLoginResults: List<PostLoginCallResult> = emptyList(),
   val isLoading: Boolean = false,
   val loadingLabel: String? = null,
@@ -122,11 +133,12 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
       }
       when (val result = repository.initializeSession()) {
         is ApiCallOutcome.Success -> {
-          val token = repository.resolveActiveCsrfToken() ?: result.data
+          val token = repository.resolveActiveCsrfToken() ?: result.data.csrfToken
           _uiState.update {
             it.copy(
               initPhase = if (!token.isNullOrBlank()) InitPhase.READY else InitPhase.NO_CSRF,
               csrfToken = token,
+              pendingTos = result.data.tos ?: it.pendingTos,
               waterfallId = repository.getWaterfallId(),
             )
           }
@@ -159,6 +171,18 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onRememberDeviceChanged(remember: Boolean) {
     _uiState.update { it.copy(rememberDevice = remember) }
+  }
+
+  fun onFirstNameChanged(value: String) {
+    _uiState.update { it.copy(firstName = value, activeError = null) }
+  }
+
+  fun onLastNameChanged(value: String) {
+    _uiState.update { it.copy(lastName = value, activeError = null) }
+  }
+
+  fun onDateOfBirthChanged(value: String) {
+    _uiState.update { it.copy(dateOfBirth = value, activeError = null) }
   }
 
   fun clearError() {
@@ -256,6 +280,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
 
+    val isRegister =
+      _uiState.value.sendOtpResponse?.flow == "register" ||
+        _uiState.value.sendOtpResponse?.hasMuseAccount == false
+
     viewModelScope.launch {
       _uiState.update {
         it.copy(
@@ -265,7 +293,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         )
       }
 
-      when (val confirmOutcome = repository.confirmOtp(otp, _uiState.value.rememberDevice)) {
+      when (val confirmOutcome = repository.confirmOtp(otp, _uiState.value.rememberDevice, isRegister)) {
         is ApiCallOutcome.Failure -> {
           _uiState.update {
             it.copy(
@@ -274,62 +302,156 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
               activeError = confirmOutcome.error,
             )
           }
-          return@launch
         }
         is ApiCallOutcome.Success -> {
           val confirmData = confirmOutcome.data
-          val frlToken = confirmData.authMetaSession?.frlAccessToken
-          val frlAccountId = confirmData.authMetaSession?.frlAccountId
-
-          _uiState.update {
-            it.copy(
-              confirmOtpResponse = confirmData,
-              frlAccountId = frlAccountId ?: it.frlAccountId,
-              csrfToken = repository.resolveActiveCsrfToken() ?: it.csrfToken,
-              activeStage = AuthStage.OIDC,
-              loadingLabel = "Bootstrapping Meta OIDC session (auth.meta.com)…",
-            )
-          }
-
-          if (!frlToken.isNullOrBlank()) {
-            when (val oidcOutcome = repository.bootstrapMetaSession(frlToken)) {
-              is ApiCallOutcome.Success -> {
-                val (code, finalUrl) = oidcOutcome.data
-                _uiState.update {
-                  it.copy(
-                    oidcFinalStatusCode = code,
-                    oidcFinalUrl = finalUrl,
-                    activeStage = AuthStage.DASHBOARD,
-                    isLoading = false,
-                    loadingLabel = null,
-                  )
-                }
-                _navEvents.tryEmit(AuthNavEvent.ToDashboard)
-                runPostLoginPipeline()
-              }
-              is ApiCallOutcome.Failure -> {
-                _uiState.update {
-                  it.copy(
-                    isLoading = false,
-                    loadingLabel = null,
-                    activeError = oidcOutcome.error,
-                  )
-                }
-              }
-            }
-          } else {
+          if (confirmData.registrationState == "completion_required") {
             _uiState.update {
               it.copy(
-                activeStage = AuthStage.DASHBOARD,
                 isLoading = false,
                 loadingLabel = null,
+                confirmOtpResponse = confirmData,
+                pendingTos = confirmData.tos ?: it.pendingTos,
+                requiresName = confirmData.requiresName ?: true,
+                maskedContact = confirmData.maskedContact,
+                activeStage = AuthStage.REGISTER_COMPLETION,
               )
             }
-            _navEvents.tryEmit(AuthNavEvent.ToDashboard)
-            runPostLoginPipeline()
+            _navEvents.tryEmit(AuthNavEvent.ToRegisterCompletion)
+          } else {
+            proceedToMetaOidc(confirmData)
           }
         }
       }
+    }
+  }
+
+  fun submitRegistrationCompletion() {
+    val state = _uiState.value
+    val first = state.firstName.trim()
+    val last = state.lastName.trim()
+    val dob = state.dateOfBirth.trim()
+
+    if (state.requiresName && (first.isEmpty() || last.isEmpty())) {
+      _uiState.update {
+        it.copy(
+          activeError =
+            MuseApiErrorDetail(
+              endpoint = "Client Validation",
+              statusCode = null,
+              statusMessage = "Name Required",
+              rawBody = "Enter your first and last name to complete sign-up.",
+            )
+        )
+      }
+      return
+    }
+
+    if (!Regex("""^\d{4}-\d{2}-\d{2}$""").matches(dob)) {
+      _uiState.update {
+        it.copy(
+          activeError =
+            MuseApiErrorDetail(
+              endpoint = "Client Validation",
+              statusCode = null,
+              statusMessage = "Invalid Date of Birth",
+              rawBody = "Use YYYY-MM-DD format (for example: 2002-05-14).",
+            )
+        )
+      }
+      return
+    }
+
+    val tosVersion =
+      state.pendingTos?.contentVersion
+        ?: "ntm_create_account:default_v1_meta_account_v3+docs_v2"
+
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isLoading = true,
+          loadingLabel = "Completing account registration…",
+          activeError = null,
+        )
+      }
+
+      when (
+        val outcome =
+          repository.completeRegistration(
+            firstName = first,
+            lastName = last,
+            dateOfBirth = dob,
+            tosContentVersion = tosVersion,
+            rememberDevice = state.rememberDevice,
+          )
+      ) {
+        is ApiCallOutcome.Failure -> {
+          _uiState.update {
+            it.copy(
+              isLoading = false,
+              loadingLabel = null,
+              activeError = outcome.error,
+            )
+          }
+        }
+        is ApiCallOutcome.Success -> {
+          proceedToMetaOidc(outcome.data)
+        }
+      }
+    }
+  }
+
+  private suspend fun proceedToMetaOidc(sessionData: ConfirmOtpResponse) {
+    val frlToken = sessionData.authMetaSession?.frlAccessToken
+    val frlAccountId = sessionData.authMetaSession?.frlAccountId
+
+    _uiState.update {
+      it.copy(
+        confirmOtpResponse = sessionData,
+        frlAccountId = frlAccountId ?: it.frlAccountId,
+        csrfToken = repository.resolveActiveCsrfToken() ?: it.csrfToken,
+        activeStage = AuthStage.OIDC,
+        loadingLabel = "Bootstrapping Meta OIDC session (auth.meta.com)…",
+      )
+    }
+
+    if (!frlToken.isNullOrBlank()) {
+      when (val oidcOutcome = repository.bootstrapMetaSession(frlToken)) {
+        is ApiCallOutcome.Success -> {
+          val bootstrap = oidcOutcome.data
+          _uiState.update {
+            it.copy(
+              oidcFinalStatusCode = bootstrap.statusCode,
+              oidcFinalUrl = bootstrap.finalUrl,
+              isAccessWaitlist = bootstrap.isAccessWaitlist,
+              activeStage = AuthStage.DASHBOARD,
+              isLoading = false,
+              loadingLabel = null,
+            )
+          }
+          _navEvents.tryEmit(AuthNavEvent.ToDashboard)
+          runPostLoginPipeline()
+        }
+        is ApiCallOutcome.Failure -> {
+          _uiState.update {
+            it.copy(
+              isLoading = false,
+              loadingLabel = null,
+              activeError = oidcOutcome.error,
+            )
+          }
+        }
+      }
+    } else {
+      _uiState.update {
+        it.copy(
+          activeStage = AuthStage.DASHBOARD,
+          isLoading = false,
+          loadingLabel = null,
+        )
+      }
+      _navEvents.tryEmit(AuthNavEvent.ToDashboard)
+      runPostLoginPipeline()
     }
   }
 
@@ -339,6 +461,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         listOf(
           PostLoginCallResult("Consent Status", "GET", "https://muse.ai/api/consent/status", isLoading = true),
           PostLoginCallResult("Save Account", "POST", "https://muse.ai/api/auth/save-account", isLoading = true),
+          PostLoginCallResult("Auth Check", "POST", "https://muse.ai/api/auth/check", isLoading = true),
           PostLoginCallResult("Stateful Sharing", "POST", "https://muse.ai/api/hatch/stateful-sharing", isLoading = true),
           PostLoginCallResult("VM Wake", "POST", "https://muse.ai/api/hatch/vm/wake", isLoading = true),
         )
@@ -348,6 +471,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         listOf(
           async { repository.fetchConsentStatus() },
           async { repository.saveAccount() },
+          async { repository.checkAuthAdmission() },
           async { repository.statefulSharing() },
           async { repository.wakeVm() },
         ).awaitAll()

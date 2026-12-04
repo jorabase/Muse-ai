@@ -50,6 +50,7 @@ import com.example.ui.components.MuseAuthHeader
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EmailScreen
 import com.example.ui.screens.OtpScreen
+import com.example.ui.screens.RegisterCompletionScreen
 import com.example.ui.theme.MuseAuthTheme
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -57,6 +58,8 @@ import kotlinx.serialization.Serializable
 @Serializable data object RouteEmail
 
 @Serializable data class RouteOtp(val email: String)
+
+@Serializable data object RouteRegisterCompletion
 
 @Serializable data object RouteDashboard
 
@@ -95,6 +98,11 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
         }
         is AuthNavEvent.ToOtp -> {
           navController.navigate(RouteOtp(event.email)) {
+            launchSingleTop = true
+          }
+        }
+        AuthNavEvent.ToRegisterCompletion -> {
+          navController.navigate(RouteRegisterCompletion) {
             launchSingleTop = true
           }
         }
@@ -211,6 +219,18 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
                 onVerifyOtp = viewModel::confirmOtpAndBootstrap,
                 onResendOtp = viewModel::resendOtp,
                 onChangeEmail = viewModel::returnToEmailStage,
+                onDismissError = viewModel::clearError,
+                onOpenInspector = openInspector,
+              )
+            }
+            composable<RouteRegisterCompletion> {
+              RegisterCompletionScreen(
+                uiState = uiState,
+                onFirstNameChange = viewModel::onFirstNameChanged,
+                onLastNameChange = viewModel::onLastNameChanged,
+                onDobChange = viewModel::onDateOfBirthChanged,
+                onSubmit = viewModel::submitRegistrationCompletion,
+                onBackToEmail = viewModel::returnToEmailStage,
                 onDismissError = viewModel::clearError,
                 onOpenInspector = openInspector,
               )

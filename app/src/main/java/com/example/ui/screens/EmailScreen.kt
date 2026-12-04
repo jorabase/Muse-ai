@@ -147,7 +147,7 @@ fun EmailScreen(
           }
 
           Text(
-            text = "GET https://muse.ai/ • ${cookies.size} cookies in CookieJar",
+            text = "GET https://muse.ai/ → POST /api/auth/native/restart • ${cookies.size} cookies",
             style = MaterialTheme.typography.labelSmall,
             fontFamily = JetBrainsMonoFontFamily,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

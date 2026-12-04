@@ -13,6 +13,7 @@
 # Keep Navigation Compose @Serializable route keys
 -keep,includedescriptorclasses class com.example.RouteEmail { *; }
 -keep,includedescriptorclasses class com.example.RouteOtp** { *; }
+-keep,includedescriptorclasses class com.example.RouteRegisterCompletion { *; }
 -keep,includedescriptorclasses class com.example.RouteDashboard { *; }
 
 # Suppress optional JVM/platform warnings from OkHttp & Kotlin stdlib in R8
