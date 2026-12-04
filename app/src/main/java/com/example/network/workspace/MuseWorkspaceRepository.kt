@@ -399,6 +399,9 @@ class MuseWorkspaceRepository(
           ?: walletObj?.strAny("balance_display", "credits", "remaining_credits", "weekly_usage")
           ?: ""
 
+      val avatarUrl =
+        idObj?.strAny("avatar_url", "image_url", "profile_picture_url", "icon_url") ?: ""
+
       MuseAccountOverview(
         agentName = MuseJsonParsers.stripIsolates(agentName),
         userDisplayName = MuseJsonParsers.stripIsolates(userDisplayName),
@@ -408,6 +411,7 @@ class MuseWorkspaceRepository(
         vmHealth = healthStatus,
         planName = planName,
         creditsDisplay = credits,
+        avatarUrl = avatarUrl,
         channels = channelsDef.await()?.let(MuseJsonParsers::parseChannels).orEmpty(),
         connectors = connectorsDef.await()?.let(MuseJsonParsers::parseConnectors).orEmpty(),
         inviteInfo = inviteObj,

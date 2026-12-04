@@ -169,6 +169,7 @@ data class MuseAccountOverview(
   val vmHealth: String = "",
   val planName: String = "",
   val creditsDisplay: String = "",
+  val avatarUrl: String = "",
   val channels: List<ChannelStatusItem> = emptyList(),
   val connectors: List<ConnectorItem> = emptyList(),
   val inviteInfo: InviteInfo? = null,

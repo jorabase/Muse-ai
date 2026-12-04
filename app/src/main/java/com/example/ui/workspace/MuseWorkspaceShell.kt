@@ -41,6 +41,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -323,12 +325,30 @@ fun MuseWorkspaceShell(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier.size(52.dp),
                   ) {
-                    androidx.compose.foundation.Image(
-                      painter = androidx.compose.ui.res.painterResource(R.drawable.ic_muse_avatar),
-                      contentDescription = "Muse Mascot",
-                      contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                      modifier = Modifier.fillMaxSize().clip(CircleShape),
-                    )
+                    val avatarUrl = workspaceState.overview.avatarUrl
+                    if (avatarUrl.isNotBlank()) {
+                      coil.compose.SubcomposeAsyncImage(
+                        model = coil.request.ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).build(),
+                        contentDescription = "Muse Mascot",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                        error = {
+                          androidx.compose.foundation.Image(
+                            painter = painterResource(R.drawable.ic_muse_avatar),
+                            contentDescription = "Muse Mascot",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().clip(CircleShape),
+                          )
+                        }
+                      )
+                    } else {
+                      androidx.compose.foundation.Image(
+                        painter = painterResource(R.drawable.ic_muse_avatar),
+                        contentDescription = "Muse Mascot",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                      )
+                    }
                   }
                   Surface(
                     shape = RoundedCornerShape(12.dp),
