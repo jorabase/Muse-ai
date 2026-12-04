@@ -152,6 +152,67 @@ fun LiveApiInspectorPane(
       }
     }
 
+  var showExportDialog by rememberSaveable { mutableStateOf(false) }
+
+  if (showExportDialog) {
+    val fullDump =
+      formatBatchDiagnosticLog(
+        entries = entries,
+        label = "FULL DIAGNOSTIC REPORT",
+        timeFormatter = timeFormatter,
+      )
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { showExportDialog = false },
+      title = { Text("Diagnostic Logs Report", style = MaterialTheme.typography.titleMedium) },
+      text = {
+        Surface(
+          shape = MaterialTheme.shapes.small,
+          color = LocalMuseExtendedColors.current.codeSurface,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+          modifier = Modifier.fillMaxWidth().height(350.dp),
+        ) {
+          Box(
+            modifier =
+              Modifier
+                .fillMaxSize()
+                .horizontalScroll(rememberScrollState())
+                .padding(10.dp)
+          ) {
+            SelectionContainer {
+              LazyColumn(modifier = Modifier.fillMaxSize()) {
+                item {
+                  Text(
+                    text = fullDump,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontFamily = JetBrainsMonoFontFamily,
+                    color = MaterialTheme.colorScheme.onSurface,
+                  )
+                }
+              }
+            }
+          }
+        }
+      },
+      confirmButton = {
+        androidx.compose.material3.Button(
+          onClick = {
+            clipboard.setText(AnnotatedString(fullDump))
+            Toast.makeText(context, "Copied full diagnostic report to clipboard", Toast.LENGTH_SHORT).show()
+          }
+        ) {
+          Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(6.dp))
+          Text("Copy Report")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showExportDialog = false }) {
+          Text("Close")
+        }
+      }
+    )
+  }
+
   Column(modifier = modifier.fillMaxSize()) {
     Row(
       modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -176,6 +237,21 @@ fun LiveApiInspectorPane(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
         FilledTonalButton(
+          onClick = { showExportDialog = true },
+          enabled = entries.isNotEmpty(),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+          modifier = Modifier.testTag("inspector_full_report_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ContentCopy,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(Modifier.width(4.dp))
+          Text(text = "Full Report", style = MaterialTheme.typography.labelMedium)
+        }
+
+        FilledTonalButton(
           onClick = {
             val dump =
               formatBatchDiagnosticLog(
@@ -192,19 +268,13 @@ fun LiveApiInspectorPane(
               .show()
           },
           enabled = filteredEntries.isNotEmpty(),
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
           modifier = Modifier.testTag("inspector_copy_all_button"),
         ) {
-          Icon(
-            imageVector = Icons.Rounded.ContentCopy,
-            contentDescription = stringResource(R.string.cd_copy_all_logs),
-            modifier = Modifier.size(16.dp),
-          )
-          Spacer(Modifier.width(6.dp))
           Text(
             text =
-              if (filter == InspectorFilter.ERRORS) stringResource(R.string.btn_copy_errors_only)
-              else stringResource(R.string.btn_copy_all_logs),
+              if (filter == InspectorFilter.ERRORS) "Copy Errors"
+              else "Copy Filtered",
             style = MaterialTheme.typography.labelMedium,
           )
         }

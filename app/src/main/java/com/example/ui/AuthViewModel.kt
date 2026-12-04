@@ -526,12 +526,25 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
           runPostLoginPipeline()
         }
         is ApiCallOutcome.Failure -> {
-          _uiState.update {
-            it.copy(
-              isLoading = false,
-              loadingLabel = null,
-              activeError = oidcOutcome.error,
-            )
+          val hasSess = !repository.cookieJar.getCookieValue("hatch_sess", "muse.ai").isNullOrBlank()
+          if (hasSess) {
+            _uiState.update {
+              it.copy(
+                activeStage = AuthStage.DASHBOARD,
+                isLoading = false,
+                loadingLabel = null,
+              )
+            }
+            _navEvents.tryEmit(AuthNavEvent.ToDashboard)
+            runPostLoginPipeline()
+          } else {
+            _uiState.update {
+              it.copy(
+                isLoading = false,
+                loadingLabel = null,
+                activeError = oidcOutcome.error,
+              )
+            }
           }
         }
       }
