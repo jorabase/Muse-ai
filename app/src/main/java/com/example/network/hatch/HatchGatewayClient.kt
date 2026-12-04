@@ -82,6 +82,7 @@ class HatchGatewayClient(
   }
 
   private suspend fun openTunnelWithWakeRetry(): ActiveTunnelSession {
+    bootstrapService.runInitialSetupProbe()
     val bootstrap = bootstrapService.bootstrap(wakeFirst = true)
     val retryDelaysMs = listOf(2_000L, 3_500L, 5_000L)
     var lastError: Throwable? = null
@@ -93,7 +94,12 @@ class HatchGatewayClient(
       } catch (e: UpgradeRetryableException) {
         lastError = e
         if (attempt < retryDelaysMs.size) {
-          bootstrapService.wakeVm(bootstrap.vmId, bootstrap.accessToken, retryCount = attempt + 1)
+          bootstrapService.wakeVm(
+            bootstrap.vmId,
+            bootstrap.accessToken,
+            retryCount = attempt + 1,
+            wakeTrigger = "resume",
+          )
           delay(retryDelaysMs[attempt])
         }
       }

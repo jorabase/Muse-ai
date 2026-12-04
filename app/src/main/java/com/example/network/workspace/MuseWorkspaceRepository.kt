@@ -4,21 +4,27 @@ import com.example.network.MuseAuthRepository
 import com.example.network.hatch.HatchBootstrap
 import com.example.network.hatch.HatchGatewayClient
 import java.util.TimeZone
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 sealed interface ChatStreamUpdate {
   data class DeltaText(val delta: String) : ChatStreamUpdate
@@ -364,11 +370,15 @@ class MuseWorkspaceRepository(
       val healthDef = async { runCatching { gateway.callJson("GET", "/healthz") }.getOrNull() }
       val channelsDef = async { runCatching { gateway.callJson("GET", "/channels/status") }.getOrNull() }
       val connectorsDef = async { runCatching { gateway.callJson("GET", "/connectors") }.getOrNull() }
+      val inviteDef = async { runCatching { fetchInviteInfo() }.getOrNull() }
+      val usageDef = async { runCatching { fetchTokenUsage() }.getOrNull() }
 
       val idObj = identityDef.await() as? JsonObject
       val modelObj = modelDef.await() as? JsonObject
       val walletObj = walletDef.await() as? JsonObject
       val healthObj = healthDef.await() as? JsonObject
+      val inviteObj = inviteDef.await()
+      val usageObj = usageDef.await()
 
       val agentName =
         idObj?.strAny("agent_name", "muse_name", "assistant_name", "display_name")
@@ -383,9 +393,10 @@ class MuseWorkspaceRepository(
       val healthStatus =
         healthObj?.strAny("all_healthy", "status") ?: "CONNECTED"
       val planName =
-        walletObj?.strAny("plan_name", "tier", "plan") ?: ""
+        walletObj?.strAny("plan_name", "tier", "plan") ?: (usageObj?.subscriptionType ?: "")
       val credits =
-        walletObj?.strAny("balance_display", "credits", "remaining_credits", "weekly_usage")
+        usageObj?.topupRowValueLabel?.takeIf { it.isNotBlank() }
+          ?: walletObj?.strAny("balance_display", "credits", "remaining_credits", "weekly_usage")
           ?: ""
 
       MuseAccountOverview(
@@ -399,11 +410,135 @@ class MuseWorkspaceRepository(
         creditsDisplay = credits,
         channels = channelsDef.await()?.let(MuseJsonParsers::parseChannels).orEmpty(),
         connectors = connectorsDef.await()?.let(MuseJsonParsers::parseConnectors).orEmpty(),
+        inviteInfo = inviteObj,
+        tokenUsage = usageObj,
         rawIdentityJson = idObj?.toString().orEmpty(),
         rawWalletJson = walletObj?.toString().orEmpty(),
         rawHealthJson = healthObj?.toString().orEmpty(),
       )
     }
+
+  suspend fun fetchInviteInfo(): InviteInfo = withContext(Dispatchers.IO) {
+    val req =
+      Request.Builder()
+        .url("https://muse.ai/api/hatch/invite")
+        .get()
+        .header("Accept", "application/json")
+        .header("Referer", "https://muse.ai/")
+        .build()
+    try {
+      authRepository.httpClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful || raw.isBlank()) return@use InviteInfo()
+        val obj = json.parseToJsonElement(raw).jsonObject
+        InviteInfo(
+          inviteState = obj.strAny("invite_state", "state") ?: "ELIGIBLE",
+          showGift = obj.bool("show_gift") ?: true,
+          title = obj.strAny("title") ?: "Invite friends and get additional usage",
+          subtitle = obj.strAny("subtitle") ?: "Invite a friend and you'll both get 1 billion Muse tokens when they redeem your code in Settings within 48 hours of joining.",
+          hasRedeemedInviteCode = obj.bool("has_redeemed_invite_code") ?: false,
+        )
+      }
+    } catch (_: Throwable) {
+      InviteInfo()
+    }
+  }
+
+  suspend fun redeemInviteCode(code: String): RedeemCodeResult = withContext(Dispatchers.IO) {
+    val clean = code.trim().uppercase()
+    val payload = """{"code":${q(clean)},"supportsRedemptionStatus":true}"""
+    val req =
+      Request.Builder()
+        .url("https://muse.ai/api/hatch/invite-code/redeem")
+        .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+        .header("Content-Type", "application/json")
+        .header("Origin", "https://muse.ai")
+        .header("Referer", "https://muse.ai/settings")
+        .build()
+    try {
+      authRepository.httpClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+        val success = resp.isSuccessful && (obj?.bool("success") != false)
+        val redStatus = obj?.strAny("redemptionStatus", "status")
+        val waitStatus = obj?.strAny("waitlistStatus")
+        val err = if (!success) (obj?.strAny("error", "message") ?: "HTTP ${resp.code}: $raw") else null
+        RedeemCodeResult(
+          success = success,
+          redemptionStatus = redStatus,
+          waitlistStatus = waitStatus,
+          errorMessage = err,
+        )
+      }
+    } catch (e: Throwable) {
+      RedeemCodeResult(success = false, errorMessage = e.message ?: e.toString())
+    }
+  }
+
+  suspend fun fetchTokenUsage(): TokenUsageInfo? = withContext(Dispatchers.IO) {
+    val req =
+      Request.Builder()
+        .url("https://muse.ai")
+        .post("""[{"includeAgreement":true}]""".toRequestBody("text/plain;charset=UTF-8".toMediaType()))
+        .header("Content-Type", "text/plain;charset=UTF-8")
+        .header("next-action", "406cd44441421b58cea8309747129141947de9f499")
+        .header("Referer", "https://muse.ai/settings")
+        .build()
+    try {
+      authRepository.httpClient.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful || raw.isBlank()) return@use null
+
+        val subType = Regex(""""subscriptionType"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: "FREE"
+        val tier = Regex(""""tierId"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: "hatch_free"
+        val pct = Regex(""""percentUsed"\s*:\s*([0-9]+)""").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val subTitle = Regex(""""statusSubtitle"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: ""
+        val topBalance = Regex(""""topupBalance"\s*:\s*([0-9]+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val topTotal = Regex(""""topupTotal"\s*:\s*([0-9]+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+        val topRowLabel = Regex(""""topupRowLabel"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: ""
+        val topRowValue = Regex(""""topupRowValueLabel"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: ""
+
+        TokenUsageInfo(
+          subscriptionType = subType,
+          tierId = tier,
+          percentUsed = pct,
+          statusSubtitle = subTitle,
+          topupBalance = topBalance,
+          topupTotal = topTotal,
+          topupRowLabel = topRowLabel,
+          topupRowValueLabel = topRowValue,
+        )
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  suspend fun loadThreadRsc(threadId: String): String? = withContext(Dispatchers.IO) {
+    val req =
+      Request.Builder()
+        .url("https://muse.ai/thread/${java.net.URLEncoder.encode(threadId, "UTF-8")}")
+        .get()
+        .header("rsc", "1")
+        .header("Accept", "text/x-component")
+        .header("Referer", "https://muse.ai/")
+        .build()
+    try {
+      authRepository.httpClient.newCall(req).execute().use { resp ->
+        resp.body?.string()
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun JsonObject.bool(vararg keys: String): Boolean? {
+    for (k in keys) {
+      val v = this[k]?.let { runCatching { it.jsonPrimitive.booleanOrNull }.getOrNull() }
+      if (v != null) return v
+    }
+    return null
+  }
 
   private fun JsonObject.strAny(vararg keys: String): String? {
     for (k in keys) {

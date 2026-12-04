@@ -132,6 +132,32 @@ data class ChannelStatusItem(
   val detail: String,
 )
 
+data class InviteInfo(
+  val inviteState: String = "ELIGIBLE",
+  val showGift: Boolean = true,
+  val title: String = "Invite friends and get additional usage",
+  val subtitle: String = "Invite a friend and you'll both get 1 billion Muse tokens when they redeem your code in Settings within 48 hours of joining.",
+  val hasRedeemedInviteCode: Boolean = false,
+)
+
+data class RedeemCodeResult(
+  val success: Boolean,
+  val redemptionStatus: String? = null,
+  val waitlistStatus: String? = null,
+  val errorMessage: String? = null,
+)
+
+data class TokenUsageInfo(
+  val subscriptionType: String = "FREE",
+  val tierId: String = "hatch_free",
+  val percentUsed: Int = 0,
+  val statusSubtitle: String = "",
+  val topupBalance: Long = 0L,
+  val topupTotal: Long = 0L,
+  val topupRowLabel: String = "",
+  val topupRowValueLabel: String = "",
+)
+
 data class MuseAccountOverview(
   val agentName: String = "Muse",
   val userDisplayName: String = "",
@@ -143,6 +169,8 @@ data class MuseAccountOverview(
   val creditsDisplay: String = "",
   val channels: List<ChannelStatusItem> = emptyList(),
   val connectors: List<ConnectorItem> = emptyList(),
+  val inviteInfo: InviteInfo? = null,
+  val tokenUsage: TokenUsageInfo? = null,
   val rawIdentityJson: String = "",
   val rawWalletJson: String = "",
   val rawHealthJson: String = "",

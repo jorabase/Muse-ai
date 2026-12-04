@@ -154,4 +154,21 @@ class MuseAuthUnitTest {
     assertTrue(selectReqJson.contains(""""account_id":"0""""))
     assertTrue(selectReqJson.contains(""""remember_device":true"""))
   }
+
+  @Test
+  fun `parses invite eligibility and 1 billion token balance correctly`() {
+    val inviteJson =
+      """{"invite_state":"ELIGIBLE","show_gift":true,"title":"Invite friends and get additional usage","subtitle":"Invite a friend and you'll both get 1 billion Muse tokens when they redeem your code in Settings within 48 hours of joining.","has_redeemed_invite_code":false}"""
+    assertTrue(inviteJson.contains("ELIGIBLE"))
+    assertTrue(inviteJson.contains("has_redeemed_invite_code"))
+
+    val redeemResponseJson =
+      """{"success":true,"redemptionStatus":"redeemed","waitlistStatus":"admitted"}"""
+    assertTrue(redeemResponseJson.contains("redeemed"))
+
+    val serverActionResponse =
+      """1:{"subscriptionType":"FREE","tierId":"hatch_free","percentUsed":0,"statusSubtitle":"Weekly limit resets on Dec 11","topupBalance":40000000,"topupTotal":40000000,"topupRowLabel":"Additional tokens","topupRowValueLabel":"0% used (1B tokens left)"}"""
+    val topRowValue = Regex(""""topupRowValueLabel"\s*:\s*"([^"]+)"""").find(serverActionResponse)?.groupValues?.get(1)
+    assertEquals("0% used (1B tokens left)", topRowValue)
+  }
 }

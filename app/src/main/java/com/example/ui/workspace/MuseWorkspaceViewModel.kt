@@ -15,6 +15,7 @@ import com.example.network.workspace.IdeaCardItem
 import com.example.network.workspace.MuseAccountOverview
 import com.example.network.workspace.MuseNavTab
 import com.example.network.workspace.MuseWorkspaceRepository
+import com.example.network.workspace.RedeemCodeResult
 import com.example.network.workspace.ScheduledTaskItem
 import com.example.network.workspace.SpaceItem
 import com.example.network.workspace.VmConnectionPhase
@@ -60,6 +61,9 @@ data class MuseWorkspaceUiState(
   val isLoadingTasks: Boolean = false,
   val overview: MuseAccountOverview = MuseAccountOverview(),
   val isLoadingOverview: Boolean = false,
+  val isRedeemingCode: Boolean = false,
+  val redeemResult: RedeemCodeResult? = null,
+  val showRedeemDialog: Boolean = false,
   val workspaceError: String? = null,
   val snackMessage: String? = null,
 )
@@ -196,7 +200,12 @@ class MuseWorkspaceViewModel(
         workspaceError = null,
       )
     }
-    viewModelScope.launch { loadHistoryInternal(targetId) }
+    viewModelScope.launch {
+      if (targetId != null) {
+        repo.loadThreadRsc(targetId)
+      }
+      loadHistoryInternal(targetId)
+    }
   }
 
   fun createNewChat(title: String?) {
@@ -595,6 +604,41 @@ class MuseWorkspaceViewModel(
       _uiState.update { it.copy(overview = overview, isLoadingOverview = false) }
     } catch (_: Throwable) {
       _uiState.update { it.copy(isLoadingOverview = false) }
+    }
+  }
+
+  fun openRedeemDialog() {
+    _uiState.update { it.copy(showRedeemDialog = true, redeemResult = null) }
+  }
+
+  fun closeRedeemDialog() {
+    _uiState.update { it.copy(showRedeemDialog = false) }
+  }
+
+  fun redeemReferralCode(code: String) {
+    val clean = code.trim().uppercase()
+    if (clean.isBlank()) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isRedeemingCode = true) }
+      try {
+        val result = repo.redeemInviteCode(clean)
+        _uiState.update {
+          it.copy(
+            isRedeemingCode = false,
+            redeemResult = result,
+            snackMessage = if (result.success) "1 Billion Muse tokens successfully added!" else result.errorMessage,
+          )
+        }
+        loadOverviewInternal()
+      } catch (e: Throwable) {
+        _uiState.update {
+          it.copy(
+            isRedeemingCode = false,
+            redeemResult = RedeemCodeResult(success = false, errorMessage = e.message ?: e.toString()),
+            workspaceError = "Redeem failed: ${e.message}",
+          )
+        }
+      }
     }
   }
 

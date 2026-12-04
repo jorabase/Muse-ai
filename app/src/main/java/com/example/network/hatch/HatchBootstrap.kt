@@ -30,6 +30,7 @@ data class HatchVmBootstrap(
     sb.append("vm_id=").append(enc(vmId))
     sb.append("&auth_token=").append(enc(authToken))
     sb.append("&app_id=hatch-web")
+    sb.append("&app_version=2")
     sb.append("&request_id=").append(enc(UUID.randomUUID().toString()))
     if (!notaryToken.isNullOrBlank()) {
       sb.append("&notary_token=").append(enc(notaryToken))
@@ -70,13 +71,13 @@ class HatchBootstrap(
       val sessionObj = getSessionJson()
       if (sessionObj != null) {
         vmId = sessionObj.str("vm_id") ?: sessionObj.str("vmName")
-        gatewayUrl = sessionObj.str("gateway_url") ?: sessionObj.str("gatewayUrl")
+        gatewayUrl = sessionObj.str("endpoint_url") ?: sessionObj.str("gateway_url") ?: sessionObj.str("gatewayUrl")
         val status = sessionObj.str("status")
         if (vmId.isNullOrBlank() || status == "none" || status == "unavailable") {
           val leaseObj = leaseStandardVm(accessToken)
           if (leaseObj != null) {
             vmId = leaseObj.str("vmName") ?: leaseObj.str("vm_id")
-            gatewayUrl = leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
+            gatewayUrl = leaseObj.str("endpoint_url") ?: leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
           }
         }
         if (vmId.isNullOrBlank() && sessionObj.str("status") == "unavailable") {
@@ -89,7 +90,7 @@ class HatchBootstrap(
         val leaseObj = leaseStandardVm(accessToken)
         if (leaseObj != null) {
           vmId = leaseObj.str("vmName") ?: leaseObj.str("vm_id")
-          gatewayUrl = leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
+          gatewayUrl = leaseObj.str("endpoint_url") ?: leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
         }
       }
 
@@ -118,7 +119,7 @@ class HatchBootstrap(
         val leaseObj = leaseStandardVm(accessToken)
         if (leaseObj != null) {
           vmId = leaseObj.str("vmName") ?: leaseObj.str("vm_id")
-          gatewayUrl = leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
+          gatewayUrl = leaseObj.str("endpoint_url") ?: leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
         }
       }
 
@@ -137,7 +138,7 @@ class HatchBootstrap(
         ?: "wss://$resolvedVmId.metaaivm.com/"
 
       if (wakeFirst) {
-        wakeVm(resolvedVmId, accessToken, retryCount = 0)
+        wakeVm(resolvedVmId, accessToken, retryCount = 0, wakeTrigger = "mount")
       }
 
       // 4. Refresh fresh Hatch admission token via POST /api/hatch/token
@@ -163,10 +164,11 @@ class HatchBootstrap(
     vmId: String,
     accessToken: String? = null,
     retryCount: Int = 0,
+    wakeTrigger: String = "mount",
   ): Boolean =
     withContext(Dispatchers.IO) {
       val bodyJson =
-        """{"vm_id":${quoteJson(vmId)},"retry_count":$retryCount,"connect_attempt_id":${quoteJson(UUID.randomUUID().toString())}}"""
+        """{"vm_id":${quoteJson(vmId)},"retry_count":$retryCount,"connect_attempt_id":${quoteJson(UUID.randomUUID().toString())},"wake_trigger":${quoteJson(wakeTrigger)},"open_id":${quoteJson(UUID.randomUUID().toString())},"away_ms":0}"""
       val builder =
         Request.Builder()
           .url("$BASE_MUSE_URL/api/hatch/vm/wake")
@@ -182,6 +184,36 @@ class HatchBootstrap(
         }
       }.getOrDefault(false)
     }
+
+  suspend fun runInitialSetupProbe() = withContext(Dispatchers.IO) {
+    runCatching {
+      val req = Request.Builder().url("$BASE_MUSE_URL/?activation_view=setup").get().build()
+      client.newCall(req).execute().close()
+    }
+    runCatching {
+      val req = Request.Builder().url("$BASE_MUSE_URL/api/consent/status").get().build()
+      client.newCall(req).execute().close()
+    }
+    runCatching {
+      val req = Request.Builder().url("$BASE_MUSE_URL/api/hatch/stateful-sharing")
+        .post("""{"enabled":false}""".toRequestBody(jsonMediaType))
+        .header("Content-Type", "application/json")
+        .build()
+      client.newCall(req).execute().close()
+    }
+    runCatching {
+      val req = Request.Builder().url("$BASE_MUSE_URL/api/hatch/trpc/links.getLinkShimInfo").get().build()
+      client.newCall(req).execute().close()
+    }
+    runCatching {
+      val req = Request.Builder().url("$BASE_MUSE_URL/api/hatch/feature-invites/mine").get().build()
+      client.newCall(req).execute().close()
+    }
+    runCatching {
+      val req = Request.Builder().url("$BASE_MUSE_URL/api/client-ip").get().build()
+      client.newCall(req).execute().close()
+    }
+  }
 
   private fun fetchAccessToken(): String? {
     runCatching {
@@ -209,7 +241,7 @@ class HatchBootstrap(
   private fun getSessionJson(): JsonObject? {
     val req =
       Request.Builder()
-        .url("$BASE_MUSE_URL/api/session")
+        .url("$BASE_MUSE_URL/api/session?vm_state=live")
         .get()
         .header("Accept", "application/json")
         .build()

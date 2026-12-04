@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Extension
@@ -31,6 +32,8 @@ import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -38,8 +41,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,11 +73,109 @@ fun MuseSettingsScreen(
   onReconnectVm: () -> Unit,
   onOpenSessionInspector: () -> Unit,
   onOpenApiInspector: () -> Unit,
+  onOpenRedeemDialog: () -> Unit,
+  onCloseRedeemDialog: () -> Unit,
+  onRedeemCode: (String) -> Unit,
   onSignOut: () -> Unit,
 ) {
   val extended = LocalMuseExtendedColors.current
   val overview = workspaceState.overview
   var showConnectors by rememberSaveable { mutableStateOf(false) }
+
+  if (workspaceState.showRedeemDialog) {
+    var codeInput by rememberSaveable { mutableStateOf("") }
+    val isRedeemed = overview.inviteInfo?.hasRedeemedInviteCode == true ||
+      workspaceState.redeemResult?.success == true ||
+      (overview.tokenUsage?.topupBalance ?: 0L) > 0L
+
+    AlertDialog(
+      onDismissRequest = onCloseRedeemDialog,
+      icon = {
+        Icon(
+          imageVector = Icons.Rounded.CardGiftcard,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.primary,
+          modifier = Modifier.size(28.dp),
+        )
+      },
+      title = {
+        Text("Redeem referral code", style = MaterialTheme.typography.titleLarge)
+      },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          if (isRedeemed) {
+            Surface(
+              shape = MaterialTheme.shapes.medium,
+              color = extended.httpSuccess.copy(alpha = 0.12f),
+              border = BorderStroke(1.dp, extended.httpSuccess.copy(alpha = 0.4f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                  text = "✓ 1 Billion Tokens Active!",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = extended.httpSuccess,
+                )
+                Text(
+                  text = overview.tokenUsage?.topupRowValueLabel?.takeIf { it.isNotBlank() }
+                    ?: "0% used (1B tokens left)",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+              }
+            }
+          } else {
+            Text(
+              text = overview.inviteInfo?.subtitle?.ifBlank { null }
+                ?: "Invite a friend and you'll both get 1 billion Muse tokens when they redeem your code in Settings within 48 hours of joining.",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+              value = codeInput,
+              onValueChange = { codeInput = it.uppercase().take(12) },
+              label = { Text("Referral code") },
+              placeholder = { Text("e.g. 75H25G") },
+              singleLine = true,
+              modifier = Modifier.fillMaxWidth(),
+              enabled = !workspaceState.isRedeemingCode,
+            )
+            if (workspaceState.redeemResult != null && !workspaceState.redeemResult.success) {
+              Text(
+                text = workspaceState.redeemResult.errorMessage ?: "Redemption failed",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+              )
+            }
+          }
+        }
+      },
+      confirmButton = {
+        if (!isRedeemed) {
+          Button(
+            onClick = { onRedeemCode(codeInput) },
+            enabled = codeInput.isNotBlank() && !workspaceState.isRedeemingCode,
+          ) {
+            if (workspaceState.isRedeemingCode) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = MaterialTheme.colorScheme.onPrimary,
+              )
+              Spacer(Modifier.width(8.dp))
+            }
+            Text("Redeem")
+          }
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = onCloseRedeemDialog) {
+          Text(if (isRedeemed) "Done" else "Cancel")
+        }
+      }
+    )
+  }
 
   Column(
     modifier =
@@ -252,6 +355,33 @@ fun MuseSettingsScreen(
             title = stringResource(R.string.nav_inspector),
             value = "Real HTTPS & Noise RPC request/response logs",
             onClick = onOpenApiInspector,
+          )
+        }
+      }
+
+      // Redeem referral code card
+      Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Column(modifier = Modifier.padding(4.dp)) {
+          val isRedeemed = overview.inviteInfo?.hasRedeemedInviteCode == true ||
+            (overview.tokenUsage?.topupBalance ?: 0L) > 0L
+          SettingsInfoRow(
+            icon = Icons.Rounded.CardGiftcard,
+            title = "Redeem referral code",
+            value =
+              if (isRedeemed) {
+                overview.tokenUsage?.topupRowValueLabel?.takeIf { it.isNotBlank() }
+                  ?: "1 Billion tokens active"
+              } else {
+                "Redeem code for 1B tokens"
+              },
+            trailingBadge = if (isRedeemed) "1B active" else "Get 1B",
+            badgeColor = if (isRedeemed) extended.httpSuccess else MaterialTheme.colorScheme.primary,
+            onClick = onOpenRedeemDialog,
           )
         }
       }

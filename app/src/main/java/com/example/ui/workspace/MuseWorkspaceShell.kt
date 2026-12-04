@@ -434,6 +434,9 @@ fun MuseWorkspaceShell(
               onReconnectVm = { workspaceViewModel.connectWorkspace(forceReconnect = true) },
               onOpenSessionInspector = { workspaceViewModel.selectTab(MuseNavTab.SESSION_INSPECTOR) },
               onOpenApiInspector = onOpenInspector,
+              onOpenRedeemDialog = workspaceViewModel::openRedeemDialog,
+              onCloseRedeemDialog = workspaceViewModel::closeRedeemDialog,
+              onRedeemCode = workspaceViewModel::redeemReferralCode,
               onSignOut = {
                 workspaceViewModel.resetAndDisconnect()
                 onSignOut()
