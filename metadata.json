@@ -1,0 +1,6 @@
+{
+  "name": "Muse Auth",
+  "description": "Real-time Muse.ai & Meta OIDC authentication client with persistent cookie jar and live HTTP API inspector.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
