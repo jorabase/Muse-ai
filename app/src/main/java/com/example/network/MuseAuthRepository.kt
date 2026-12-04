@@ -103,6 +103,20 @@ class MuseAuthRepository(context: Context) {
   val cookiesFlow: StateFlow<List<StoredCookie>> = cookieJar.cookies
   val inspectorEntriesFlow: StateFlow<List<HttpInspectorEntry>> = inspectorStore.entries
 
+  val httpClient: OkHttpClient
+    get() = client
+
+  val jsonCodec: Json
+    get() = json
+
+  fun getOrCreateNodeId(): String {
+    val existing = prefs.getString(KEY_NODE_ID, null)
+    if (!existing.isNullOrBlank()) return existing
+    val created = UUID.randomUUID().toString()
+    prefs.edit().putString(KEY_NODE_ID, created).apply()
+    return created
+  }
+
   fun getWaterfallId(): String = waterfallId
 
   /**
@@ -904,5 +918,6 @@ class MuseAuthRepository(context: Context) {
     private const val KEY_NATIVE_CSRF = "native_csrf"
     private const val KEY_FRL_ACCOUNT_ID = "frl_account_id"
     private const val KEY_SAVED_EMAIL = "saved_email"
+    private const val KEY_NODE_ID = "hatch_node_id"
   }
 }

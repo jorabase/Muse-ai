@@ -88,6 +88,8 @@ data class AuthUiState(
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
   private val repository = MuseAuthRepository(application)
+  val authRepository: MuseAuthRepository
+    get() = repository
 
   val cookies: StateFlow<List<StoredCookie>> = repository.cookiesFlow
   val inspectorEntries: StateFlow<List<HttpInspectorEntry>> = repository.inspectorEntriesFlow

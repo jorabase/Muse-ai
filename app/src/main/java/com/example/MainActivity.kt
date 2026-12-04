@@ -48,11 +48,12 @@ import com.example.ui.AuthViewModel
 import com.example.ui.components.LiveApiInspectorPane
 import com.example.ui.components.MuseAuthHeader
 import com.example.ui.screens.AccountSelectionScreen
-import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EmailScreen
 import com.example.ui.screens.OtpScreen
 import com.example.ui.screens.RegisterCompletionScreen
 import com.example.ui.theme.MuseAuthTheme
+import com.example.ui.workspace.MuseWorkspaceShell
+import com.example.ui.workspace.MuseWorkspaceViewModel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -80,7 +81,11 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
+  val workspaceViewModel: MuseWorkspaceViewModel =
+    viewModel(factory = remember(viewModel) { MuseWorkspaceViewModel.Factory(viewModel.authRepository) })
+
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+  val workspaceState by workspaceViewModel.uiState.collectAsStateWithLifecycle()
   val cookies by viewModel.cookies.collectAsStateWithLifecycle()
   val inspectorEntries by viewModel.inspectorEntries.collectAsStateWithLifecycle()
 
@@ -89,6 +94,7 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
   val coroutineScope = rememberCoroutineScope()
 
   val errorCount = remember(inspectorEntries) { inspectorEntries.count { it.isError } }
+  val isSignedInWorkspace = uiState.activeStage == AuthStage.DASHBOARD
 
   LaunchedEffect(Unit) {
     viewModel.navEvents.collect { event ->
@@ -138,7 +144,7 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
       contentWindowInsets = WindowInsets.safeDrawing,
       containerColor = MaterialTheme.colorScheme.background,
       bottomBar = {
-        if (!isExpanded) {
+        if (!isExpanded && (!isSignedInWorkspace || pagerState.currentPage == 1)) {
           NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
             NavigationBarItem(
               selected = pagerState.currentPage == 0,
@@ -149,7 +155,7 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
                   contentDescription = stringResource(R.string.nav_session),
                 )
               },
-              label = { Text(stringResource(R.string.nav_session)) },
+              label = { Text(if (isSignedInWorkspace) "Muse" else stringResource(R.string.nav_session)) },
               modifier = Modifier.testTag("tab_session"),
             )
             NavigationBarItem(
@@ -189,14 +195,16 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
           }
         }
 
-        MuseAuthHeader(
-          activeStage = uiState.activeStage,
-          initPhase = uiState.initPhase,
-          requestCount = inspectorEntries.size,
-          errorCount = errorCount,
-          showInspectorShortcut = !isExpanded && pagerState.currentPage == 0,
-          onOpenInspector = openInspector,
-        )
+        if (!isSignedInWorkspace) {
+          MuseAuthHeader(
+            activeStage = uiState.activeStage,
+            initPhase = uiState.initPhase,
+            requestCount = inspectorEntries.size,
+            errorCount = errorCount,
+            showInspectorShortcut = !isExpanded && pagerState.currentPage == 0,
+            onOpenInspector = openInspector,
+          )
+        }
 
         val startDest: Any =
           if (uiState.activeStage == AuthStage.DASHBOARD) RouteDashboard else RouteEmail
@@ -253,14 +261,16 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
               )
             }
             composable<RouteDashboard> {
-              DashboardScreen(
-                uiState = uiState,
+              MuseWorkspaceShell(
+                authState = uiState,
+                workspaceState = workspaceState,
                 cookies = cookies,
-                showInspectorButton = !isExpanded,
+                showInspectorShortcut = !isExpanded,
+                workspaceViewModel = workspaceViewModel,
                 onRefreshPostLogin = viewModel::runPostLoginPipeline,
                 onSignOut = viewModel::signOutAndReset,
                 onOpenInspector = openInspector,
-                onDismissError = viewModel::clearError,
+                onDismissAuthError = viewModel::clearError,
               )
             }
           }
@@ -283,6 +293,7 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
           HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
+            userScrollEnabled = !isSignedInWorkspace || pagerState.currentPage == 1,
             modifier = Modifier.fillMaxSize(),
           ) { page ->
             if (page == 0) {
