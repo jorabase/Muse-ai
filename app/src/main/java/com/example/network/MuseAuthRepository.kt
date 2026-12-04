@@ -107,10 +107,17 @@ class MuseAuthRepository(context: Context) {
    * POST /api/auth/native/restart (which matches the prefix before '.' in hatch_native_auth_csrf).
    */
   fun resolveActiveCsrfToken(): String? {
+    val cookieVal = cookieJar.getCookieValue("hatch_native_auth_csrf", "muse.ai")
+    if (cookieVal.isNullOrBlank()) {
+      nativeCsrfToken = null
+      return null
+    }
+    val cookiePrefix = cookieVal.substringBefore(".").takeIf { it.isNotBlank() }
     val stored = nativeCsrfToken?.takeIf { it.isNotBlank() }
-    if (stored != null) return stored
-    val cookieVal = cookieJar.getCookieValue("hatch_native_auth_csrf", "muse.ai") ?: return null
-    return cookieVal.substringBefore(".").takeIf { it.isNotBlank() }
+    if (stored != null && (cookiePrefix == null || cookieVal.startsWith(stored))) {
+      return stored
+    }
+    return cookiePrefix
   }
 
   fun getSavedFrlAccountId(): String? = prefs.getString(KEY_FRL_ACCOUNT_ID, null)
