@@ -1,17 +1,21 @@
 package com.example.ui.workspace
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,11 +30,18 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -40,19 +51,63 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.network.workspace.ChatMessageItem
 import com.example.network.workspace.VmConnectionPhase
 import com.example.ui.theme.LocalMuseExtendedColors
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Custom modifier that draws a dashed / dotted outline around a rounded rectangle,
+ * matching the Muse app's `button_style: "dotted_lines"` design spec.
+ */
+fun Modifier.dashedBorder(
+  strokeWidth: Dp = 1.dp,
+  color: Color,
+  cornerRadius: Dp = 14.dp,
+  dashLength: Dp = 6.dp,
+  gapLength: Dp = 4.dp,
+): Modifier =
+  this.drawBehind {
+    val stroke =
+      Stroke(
+        width = strokeWidth.toPx(),
+        pathEffect =
+          PathEffect.dashPathEffect(
+            floatArrayOf(dashLength.toPx(), gapLength.toPx()),
+            0f,
+          ),
+      )
+    drawRoundRect(
+      color = color,
+      size = size,
+      cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),
+      style = stroke,
+    )
+  }
+
 @Composable
 fun MuseChatScreen(
   uiState: MuseWorkspaceUiState,
@@ -64,13 +119,89 @@ fun MuseChatScreen(
   onDismissError: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val context = LocalContext.current
   val listState = rememberLazyListState()
+  var fullScreenImageUrl by rememberSaveable { mutableStateOf<String?>(null) }
+  var fullScreenImageTitle by rememberSaveable { mutableStateOf("") }
 
   LaunchedEffect(uiState.messages.size, uiState.streamingReplyText, uiState.isSendingMessage) {
     val totalCount = uiState.messages.size + (if (uiState.isSendingMessage) 1 else 0)
     if (totalCount > 0) {
       listState.animateScrollToItem(totalCount - 1)
     }
+  }
+
+  // Full-screen image preview dialog
+  if (fullScreenImageUrl != null) {
+    AlertDialog(
+      onDismissRequest = { fullScreenImageUrl = null },
+      title = {
+        Text(
+          text = fullScreenImageTitle.ifBlank { "Muse Generated Image" },
+          style = MaterialTheme.typography.titleMedium,
+        )
+      },
+      text = {
+        Column(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          SubcomposeAsyncImage(
+            model =
+              ImageRequest.Builder(context)
+                .data(fullScreenImageUrl)
+                .crossfade(true)
+                .build(),
+            contentDescription = fullScreenImageTitle,
+            contentScale = ContentScale.Fit,
+            modifier =
+              Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .clip(RoundedCornerShape(12.dp)),
+            loading = {
+              Box(
+                modifier = Modifier.fillMaxWidth().height(200.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                CircularProgressIndicator()
+              }
+            },
+            error = {
+              Box(
+                modifier = Modifier.fillMaxWidth().height(160.dp),
+                contentAlignment = Alignment.Center,
+              ) {
+                Text(
+                  text = "Unable to load image",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.error,
+                )
+              }
+            },
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Image URL", fullScreenImageUrl ?: ""))
+            Toast.makeText(context, "Image URL copied to clipboard", Toast.LENGTH_SHORT).show()
+          }
+        ) {
+          Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Copy Link")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { fullScreenImageUrl = null }) {
+          Text("Close")
+        }
+      },
+    )
   }
 
   Column(modifier = modifier.fillMaxSize()) {
@@ -140,6 +271,10 @@ fun MuseChatScreen(
             ChatMessageRow(
               msg = msg,
               onQuickReply = { optionText -> onSendMessage(optionText) },
+              onViewImage = { url, title ->
+                fullScreenImageUrl = url
+                fullScreenImageTitle = title
+              },
             )
           }
           if (uiState.isSendingMessage) {
@@ -154,7 +289,7 @@ fun MuseChatScreen(
       }
     }
 
-    // Bottom Composer matching Muse app screenshot: (+) [ Message ] (Send)
+    // Bottom Composer matching Muse app screenshot: (+) [ Message ] (Send/Mic)
     Surface(
       color = MaterialTheme.colorScheme.background,
       modifier = Modifier.fillMaxWidth(),
@@ -205,17 +340,19 @@ fun MuseChatScreen(
               value = uiState.composerText,
               onValueChange = onComposerChange,
               maxLines = 5,
-              textStyle = MaterialTheme.typography.bodyLarge.copy(
-                color = MaterialTheme.colorScheme.onSurface,
-              ),
+              textStyle =
+                MaterialTheme.typography.bodyLarge.copy(
+                  color = MaterialTheme.colorScheme.onSurface,
+                ),
               cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
               modifier = Modifier.fillMaxWidth().testTag("chat_composer_input"),
             )
           }
         }
 
+        val hasText = uiState.composerText.isNotBlank()
         val canSend =
-          uiState.composerText.isNotBlank() &&
+          hasText &&
             !uiState.isSendingMessage &&
             uiState.vmPhase == VmConnectionPhase.CONNECTED
 
@@ -227,8 +364,12 @@ fun MuseChatScreen(
           modifier = Modifier.size(46.dp),
         ) {
           IconButton(
-            onClick = { onSendMessage(null) },
-            enabled = canSend,
+            onClick = {
+              if (canSend) {
+                onSendMessage(null)
+              }
+            },
+            enabled = canSend || !hasText,
             modifier = Modifier.testTag("chat_send_button"),
           ) {
             if (uiState.isSendingMessage) {
@@ -237,13 +378,19 @@ fun MuseChatScreen(
                 strokeWidth = 2.dp,
                 color = MaterialTheme.colorScheme.primary,
               )
-            } else {
+            } else if (hasText) {
               Icon(
                 imageVector = Icons.AutoMirrored.Rounded.Send,
                 contentDescription = stringResource(R.string.cd_send_message),
                 tint =
                   if (canSend) MaterialTheme.colorScheme.onPrimary
                   else MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            } else {
+              Icon(
+                imageVector = Icons.Rounded.Mic,
+                contentDescription = "Dictation",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
               )
             }
           }
@@ -253,66 +400,252 @@ fun MuseChatScreen(
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatMessageRow(
   msg: ChatMessageItem,
   onQuickReply: (String) -> Unit,
+  onViewImage: (String, String) -> Unit,
 ) {
+  val context = LocalContext.current
+  var menuExpanded by remember { mutableStateOf(false) }
+
   if (msg.isUser) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    // User message bubble: sky blue background, aligned to end
+    Column(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalAlignment = Alignment.End,
+    ) {
       Surface(
-        shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        shape = RoundedCornerShape(20.dp, 20.dp, 4.dp, 20.dp),
+        color = Color(0xFFD2E8FF),
         modifier = Modifier.widthIn(max = 310.dp),
       ) {
         SelectionContainer {
           Text(
             text = msg.text,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = Color(0xFF0F1E2E),
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+          )
+        }
+      }
+
+      // Three-dots menu under message
+      Box {
+        IconButton(
+          onClick = { menuExpanded = true },
+          modifier = Modifier.size(28.dp).padding(top = 2.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.MoreHoriz,
+            contentDescription = "Message options",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(16.dp),
+          )
+        }
+        DropdownMenu(
+          expanded = menuExpanded,
+          onDismissRequest = { menuExpanded = false },
+        ) {
+          DropdownMenuItem(
+            text = { Text("Copy text") },
+            onClick = {
+              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              cm.setPrimaryClip(ClipData.newPlainText("Chat Message", msg.text))
+              Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+              menuExpanded = false
+            },
+            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
           )
         }
       }
     }
   } else {
+    // Assistant message bubble: neutral container, aligned to start
     Column(
       modifier = Modifier.fillMaxWidth(),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      horizontalAlignment = Alignment.Start,
     ) {
-      if (!msg.presentationKind.isNullOrBlank()) {
-        Surface(
-          shape = RoundedCornerShape(8.dp),
-          color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+      Surface(
+        shape = RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.widthIn(max = 340.dp),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          Text(
-            text = msg.presentationKind.replace("_", " ").uppercase(),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-          )
+          // Render generated image if present
+          if (msg.imageUrl != null) {
+            Surface(
+              shape = RoundedCornerShape(14.dp),
+              color = MaterialTheme.colorScheme.surfaceContainerHighest,
+              modifier =
+                Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(14.dp))
+                  .clickable { onViewImage(msg.imageUrl, msg.text) }
+                  .testTag("chat_image_card"),
+            ) {
+              Box(modifier = Modifier.fillMaxWidth()) {
+                SubcomposeAsyncImage(
+                  model =
+                    ImageRequest.Builder(context)
+                      .data(msg.imageUrl)
+                      .crossfade(true)
+                      .build(),
+                  contentDescription = msg.text.ifBlank { "Muse Image" },
+                  contentScale = ContentScale.FillWidth,
+                  modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 340.dp),
+                  loading = {
+                    Box(
+                      modifier = Modifier.fillMaxWidth().height(180.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                  },
+                  error = {
+                    Box(
+                      modifier = Modifier.fillMaxWidth().height(140.dp),
+                      contentAlignment = Alignment.Center,
+                    ) {
+                      Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                      ) {
+                        Icon(
+                          imageVector = Icons.Rounded.BrokenImage,
+                          contentDescription = null,
+                          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                          text = "Tap to open preview",
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                      }
+                    }
+                  },
+                )
+                // Expand button overlay
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                  modifier =
+                    Modifier
+                      .align(Alignment.TopEnd)
+                      .padding(8.dp)
+                      .size(28.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.Rounded.OpenInFull,
+                      contentDescription = "Expand image",
+                      modifier = Modifier.size(14.dp),
+                      tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
+                }
+              }
+            }
+          }
+
+          // Message text
+          if (msg.text.isNotBlank()) {
+            SelectionContainer {
+              Text(
+                text = msg.text,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          }
+
+          // Widget options: Full-width dotted border buttons
+          if (msg.quickReplies.isNotEmpty()) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              msg.quickReplies.forEach { opt ->
+                Surface(
+                  shape = RoundedCornerShape(14.dp),
+                  color = Color.Transparent,
+                  modifier =
+                    Modifier
+                      .fillMaxWidth()
+                      .dashedBorder(
+                        strokeWidth = 1.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+                        cornerRadius = 14.dp,
+                      )
+                      .clip(RoundedCornerShape(14.dp))
+                      .clickable { onQuickReply(opt.text) }
+                      .testTag("widget_option_${opt.text}"),
+                ) {
+                  Box(
+                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 16.dp),
+                    contentAlignment = Alignment.CenterStart,
+                  ) {
+                    Text(
+                      text = opt.text,
+                      style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                      color = MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
+                }
+              }
+            }
+          }
         }
       }
-      if (msg.text.isNotBlank()) {
-        SelectionContainer {
-          Text(
-            text = msg.text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.fillMaxWidth().padding(end = 16.dp),
+
+      // Three-dots menu under assistant message
+      Box {
+        IconButton(
+          onClick = { menuExpanded = true },
+          modifier = Modifier.size(28.dp).padding(top = 2.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.MoreHoriz,
+            contentDescription = "Message options",
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(16.dp),
           )
         }
-      }
-      if (msg.quickReplies.isNotEmpty()) {
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp),
+        DropdownMenu(
+          expanded = menuExpanded,
+          onDismissRequest = { menuExpanded = false },
         ) {
-          msg.quickReplies.forEach { opt ->
-            AssistChip(
-              onClick = { onQuickReply(opt.text) },
-              label = { Text(opt.text, style = MaterialTheme.typography.bodySmall) },
+          DropdownMenuItem(
+            text = { Text("Copy text") },
+            onClick = {
+              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+              cm.setPrimaryClip(ClipData.newPlainText("Chat Message", msg.text))
+              Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+              menuExpanded = false
+            },
+            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+          )
+          if (msg.imageUrl != null) {
+            DropdownMenuItem(
+              text = { Text("View image full size") },
+              onClick = {
+                onViewImage(msg.imageUrl, msg.text)
+                menuExpanded = false
+              },
+              leadingIcon = { Icon(Icons.Rounded.OpenInFull, contentDescription = null) },
+            )
+            DropdownMenuItem(
+              text = { Text("Copy image link") },
+              onClick = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Image URL", msg.imageUrl))
+                Toast.makeText(context, "Image link copied", Toast.LENGTH_SHORT).show()
+                menuExpanded = false
+              },
+              leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
             )
           }
         }
@@ -327,7 +660,7 @@ private fun StreamingAssistantRow(
   partialText: String,
 ) {
   Column(
-    modifier = Modifier.fillMaxWidth(),
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     Row(
@@ -342,11 +675,18 @@ private fun StreamingAssistantRow(
       )
     }
     if (partialText.isNotBlank()) {
-      Text(
-        text = partialText,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onBackground,
-      )
+      Surface(
+        shape = RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.widthIn(max = 340.dp),
+      ) {
+        Text(
+          text = partialText,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+          modifier = Modifier.padding(14.dp),
+        )
+      }
     }
   }
 }
@@ -358,6 +698,7 @@ private fun VmStatusBanner(
   onOpenInspector: () -> Unit,
   onDismissError: () -> Unit,
 ) {
+  val context = LocalContext.current
   val extended = LocalMuseExtendedColors.current
   val isError = uiState.vmPhase == VmConnectionPhase.ERROR || !uiState.workspaceError.isNullOrBlank()
   val accent =
@@ -414,6 +755,28 @@ private fun VmStatusBanner(
           contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         ) {
           Text("API Inspector", style = MaterialTheme.typography.labelMedium)
+        }
+        OutlinedButton(
+          onClick = {
+            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val log =
+              buildString {
+                appendLine("MUSE VM STATUS REPORT")
+                appendLine("Phase: ${uiState.vmPhase}")
+                appendLine("Message: ${uiState.vmStatusMessage}")
+                appendLine("Error: ${uiState.workspaceError ?: "None"}")
+                appendLine("Active VM: ${uiState.overview.vmId}")
+                appendLine("Agent: ${uiState.overview.agentName}")
+                appendLine("Session: ${uiState.activeSessionId ?: "main"}")
+              }
+            cm.setPrimaryClip(ClipData.newPlainText("VM Status Report", log))
+            Toast.makeText(context, "Full diagnostic log copied to clipboard", Toast.LENGTH_SHORT).show()
+          },
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+          Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+          Spacer(Modifier.width(4.dp))
+          Text("Copy Log", style = MaterialTheme.typography.labelMedium)
         }
         if (!uiState.workspaceError.isNullOrBlank()) {
           TextButton(onClick = onDismissError) {

@@ -71,6 +71,15 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+
+    val authRepo = com.example.network.MuseAuthRepository(applicationContext)
+    coil.Coil.setImageLoader {
+      coil.ImageLoader.Builder(applicationContext)
+        .okHttpClient { authRepo.httpClient }
+        .crossfade(true)
+        .build()
+    }
+
     setContent {
       MuseAuthTheme {
         MuseAuthApp()

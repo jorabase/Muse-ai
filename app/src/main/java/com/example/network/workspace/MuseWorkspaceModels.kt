@@ -44,6 +44,7 @@ data class ChatSessionSummary(
 
 data class ChatWidgetOption(
   val text: String,
+  val buttonStyle: String = "dotted_lines",
 )
 
 data class ChatMessageItem(
@@ -54,6 +55,7 @@ data class ChatMessageItem(
   val timestampMs: Long,
   val isStreaming: Boolean = false,
   val presentationKind: String? = null,
+  val imageUrl: String? = null,
   val quickReplies: List<ChatWidgetOption> = emptyList(),
   val replyToMessageId: String? = null,
 )
@@ -279,15 +281,18 @@ object MuseJsonParsers {
           ?: ""
 
       val quickReplies = extractWidgetOptions(payload)
+      val imageUrl = extractImageUrl(ev, payload, rawText)
       val cleanedText = cleanWidgetTokens(stripIsolates(rawText))
       val presentationKind =
         if (eventName == "delta.presentation") {
-          payload?.str("kind") ?: "card"
+          payload?.str("kind") ?: if (imageUrl != null) "image" else "card"
+        } else if (imageUrl != null) {
+          "image"
         } else {
           null
         }
 
-      if (cleanedText.isBlank() && quickReplies.isEmpty()) continue
+      if (cleanedText.isBlank() && quickReplies.isEmpty() && imageUrl == null) continue
 
       val msgId =
         payload?.str("message_id")
@@ -303,6 +308,7 @@ object MuseJsonParsers {
           text = cleanedText,
           timestampMs = tsMs,
           presentationKind = presentationKind,
+          imageUrl = imageUrl,
           quickReplies = quickReplies,
           replyToMessageId = replyTo,
         )
@@ -310,6 +316,122 @@ object MuseJsonParsers {
     }
 
     return maxSeq to messages.sortedBy { it.seq }
+  }
+
+  fun extractImageUrl(ev: JsonObject, payload: JsonObject?, rawText: String): String? {
+    // 1. Direct presentation or data fields
+    val presData = payload?.obj("data") ?: payload?.obj("presentation")?.obj("data") ?: payload?.obj("presentation")
+    val directUrl =
+      presData?.str("url", "image_url", "image", "uri", "src", "download_url", "media_url", "original_url", "thumbnail_url")
+        ?: payload?.str("url", "image_url", "image", "uri", "src", "media_url")
+        ?: ev.str("url", "image_url", "uri")
+    if (!directUrl.isNullOrBlank()) {
+      return normalizeUrl(directUrl)
+    }
+
+    // 2. Nested image/media object
+    val nestedImg = presData?.obj("image") ?: payload?.obj("image") ?: presData?.obj("media")
+    val nestedUrl = nestedImg?.str("url", "image_url", "uri", "src")
+    if (!nestedUrl.isNullOrBlank()) {
+      return normalizeUrl(nestedUrl)
+    }
+
+    // 3. Resources or attachments array
+    val resources =
+      payload?.arr("resources")
+        ?: ev.arr("resources")
+        ?: payload?.arr("attachments")
+        ?: ev.arr("attachments")
+    if (resources != null) {
+      for (rEl in resources) {
+        val r = rEl as? JsonObject ?: continue
+        val u = r.str("url", "uri", "download_url", "image_url", "src") ?: continue
+        val mime = r.str("mime_type", "type") ?: ""
+        val isImg = mime.startsWith("image/") ||
+          u.contains(".png", ignoreCase = true) ||
+          u.contains(".jpg", ignoreCase = true) ||
+          u.contains(".jpeg", ignoreCase = true) ||
+          u.contains(".webp", ignoreCase = true) ||
+          u.contains("fbcdn.net", ignoreCase = true) ||
+          u.contains("metaaiusercontent.com", ignoreCase = true)
+        if (isImg) {
+          return normalizeUrl(u)
+        }
+      }
+      if (payload?.str("kind") == "image" || ev.str("event_name") == "delta.presentation") {
+        for (rEl in resources) {
+          val r = rEl as? JsonObject ?: continue
+          val u = r.str("url", "uri", "download_url")
+          if (!u.isNullOrBlank()) return normalizeUrl(u)
+        }
+      }
+    }
+
+    // 4. Markdown image syntax in text: ![alt](url)
+    val mdMatch = Regex("""!\[.*?\]\((https?://[^\s\)]+)\)""").find(rawText)
+    if (mdMatch != null) {
+      return mdMatch.groupValues[1]
+    }
+
+    // 5. Raw URL matching known image hosts or extensions
+    val urlMatch = Regex("""(https?://[^\s"'<>]+\.(?:png|jpg|jpeg|webp|gif)(?:\?[^\s"'<>]*)?)""", RegexOption.IGNORE_CASE).find(rawText)
+    if (urlMatch != null) {
+      return urlMatch.groupValues[1]
+    }
+    val metaAiCdnMatch = Regex("""(https?://[^\s"'<>]*(?:fbcdn\.net|metaaiusercontent\.com)[^\s"'<>]*)""", RegexOption.IGNORE_CASE).find(rawText)
+    if (metaAiCdnMatch != null) {
+      return metaAiCdnMatch.groupValues[1]
+    }
+
+    // 6. Deep search inside payload for any URL if kind is image
+    if (payload != null && (payload.str("kind") == "image" || ev.str("event_name") == "delta.presentation")) {
+      val found = findImageUrlRecursively(payload)
+      if (found != null) return normalizeUrl(found)
+    }
+
+    return null
+  }
+
+  private fun findImageUrlRecursively(obj: JsonObject): String? {
+    for ((key, value) in obj.entries) {
+      when (value) {
+        is JsonObject -> {
+          val sub = findImageUrlRecursively(value)
+          if (sub != null) return sub
+        }
+        is JsonArray -> {
+          for (el in value) {
+            if (el is JsonObject) {
+              val sub = findImageUrlRecursively(el)
+              if (sub != null) return sub
+            }
+          }
+        }
+        else -> {
+          val s = runCatching { value.jsonPrimitive.contentOrNull }.getOrNull()
+          if (!s.isNullOrBlank() && (
+              key.contains("url", ignoreCase = true) ||
+              key.contains("image", ignoreCase = true) ||
+              key.contains("src", ignoreCase = true) ||
+              key.contains("uri", ignoreCase = true)
+            )) {
+            if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("/api/") || s.startsWith("/media/")) {
+              return s
+            }
+          }
+        }
+      }
+    }
+    return null
+  }
+
+  private fun normalizeUrl(url: String): String {
+    val trimmed = stripIsolates(url)
+    return when {
+      trimmed.startsWith("//") -> "https:$trimmed"
+      trimmed.startsWith("/") -> "https://muse.ai$trimmed"
+      else -> trimmed
+    }
   }
 
   private fun extractContentArrayText(arr: JsonArray?): String? {
@@ -326,7 +448,9 @@ object MuseJsonParsers {
     val out = mutableListOf<ChatWidgetOption>()
     for (wEl in widgets) {
       val w = wEl as? JsonObject ?: continue
-      val opts = w.obj("data")?.arr("options") ?: continue
+      val wData = w.obj("data") ?: continue
+      val buttonStyle = wData.str("button_style") ?: "dotted_lines"
+      val opts = wData.arr("options") ?: continue
       for (optEl in opts) {
         val label =
           when (optEl) {
@@ -334,7 +458,7 @@ object MuseJsonParsers {
             else -> runCatching { optEl.jsonPrimitive.contentOrNull }.getOrNull()
           }
         if (!label.isNullOrBlank()) {
-          out.add(ChatWidgetOption(stripIsolates(label)))
+          out.add(ChatWidgetOption(text = stripIsolates(label), buttonStyle = buttonStyle))
         }
       }
     }
@@ -344,6 +468,7 @@ object MuseJsonParsers {
   private fun cleanWidgetTokens(text: String): String =
     text
       .replace(Regex("""\[\[?hatch_widget:[^\]]+\]?\]"""), "")
+      .replace(Regex("""!\[.*?\]\((https?://[^\s\)]+)\)"""), "")
       .trim()
 
   fun parseFeed(root: JsonElement): List<FeedUnitItem> {

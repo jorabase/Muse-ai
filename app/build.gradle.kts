@@ -13,12 +13,8 @@ android {
     applicationId = "com.aistudio.museauth.xkpvtz"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
-    versionName = System.getenv("VERSION_NAME") ?: "1.0"
-
-    androidResources {
-      localeFilters += listOf("en")
-    }
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 2
+    versionName = System.getenv("VERSION_NAME") ?: "2.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -115,7 +111,7 @@ dependencies {
   implementation(libs.androidx.navigation.compose)
   // implementation(libs.androidx.room.ktx)
   // implementation(libs.androidx.room.runtime)
-  // implementation(libs.coil.compose)
+  implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

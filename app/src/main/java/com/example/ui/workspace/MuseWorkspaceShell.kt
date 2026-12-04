@@ -11,15 +11,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Newspaper
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.Icon
@@ -228,108 +235,245 @@ fun MuseWorkspaceShell(
           tonalElevation = 1.dp,
           modifier = Modifier.fillMaxWidth(),
         ) {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-          ) {
-            Row(
-              modifier = Modifier.weight(1f),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.size(42.dp),
+          if (workspaceState.activeTab == MuseNavTab.CHAT) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+              // Row 1: Chat title and refresh icon
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
               ) {
-                Box(contentAlignment = Alignment.Center) {
-                  IconButton(
-                    onClick = { scope.launch { drawerState.open() } },
-                    modifier = Modifier.testTag("open_drawer_button"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.DragHandle,
-                      contentDescription = "Open sidebar",
-                      tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                  }
-                  Surface(
-                    shape = CircleShape,
-                    color = statusDotColor,
-                    modifier =
-                      Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(8.dp),
-                  ) {}
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.CheckBox,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                  )
+                  Text(
+                    text =
+                      if (workspaceState.activeSessionId == null) {
+                        "Chat — ${workspaceState.overview.agentName.ifBlank { "Muse" }}"
+                      } else {
+                        workspaceState.activeSessionTitle
+                      },
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                IconButton(
+                  onClick = { workspaceViewModel.refreshSessions() },
+                  modifier = Modifier.size(36.dp),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Refresh,
+                    contentDescription = "Refresh chat",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                  )
                 }
               }
 
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text =
-                    when (workspaceState.activeTab) {
-                      MuseNavTab.CHAT -> workspaceState.activeSessionTitle
-                      MuseNavTab.FEED -> stringResource(R.string.tab_feed)
-                      MuseNavTab.IDEAS -> stringResource(R.string.tab_ideas)
-                      MuseNavTab.GOALS -> stringResource(R.string.tab_goals)
-                      MuseNavTab.SPACES -> stringResource(R.string.tab_library)
-                      MuseNavTab.TASKS -> stringResource(R.string.tab_tasks_activity)
-                      MuseNavTab.SETTINGS -> stringResource(R.string.tab_settings)
-                      MuseNavTab.SESSION_INSPECTOR -> stringResource(R.string.tab_session_inspector)
-                    },
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.SemiBold,
-                  color = MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                  text =
-                    "${workspaceState.overview.agentName.ifBlank { "Muse" }} • ${workspaceState.vmStatusMessage}",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+              // Row 2: Official floating avatar bar
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                // Left: Hamburger menu
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                  shadowElevation = 1.dp,
+                  modifier = Modifier.size(48.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    IconButton(
+                      onClick = { scope.launch { drawerState.open() } },
+                      modifier = Modifier.testTag("open_drawer_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = "Open sidebar",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                    Surface(
+                      shape = CircleShape,
+                      color = statusDotColor,
+                      modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(8.dp),
+                    ) {}
+                  }
+                }
+
+                // Center: Mascot plush avatar with name pill
+                Column(
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                  modifier =
+                    Modifier.clickable { workspaceViewModel.selectTab(MuseNavTab.SETTINGS) },
+                ) {
+                  Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.size(52.dp),
+                  ) {
+                    androidx.compose.foundation.Image(
+                      painter = androidx.compose.ui.res.painterResource(R.drawable.ic_muse_avatar),
+                      contentDescription = "Muse Mascot",
+                      contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                      modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    )
+                  }
+                  Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 2.dp,
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                    modifier = Modifier.padding(top = 2.dp),
+                  ) {
+                    Text(
+                      text = workspaceState.overview.agentName.ifBlank { "Muse" },
+                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                      color = MaterialTheme.colorScheme.onSurface,
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                    )
+                  }
+                }
+
+                // Right: Gift box button with blue unread badge
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                  shadowElevation = 1.dp,
+                  modifier = Modifier.size(48.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    IconButton(
+                      onClick = { workspaceViewModel.openRedeemDialog() },
+                      modifier = Modifier.testTag("topbar_gift_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.CardGiftcard,
+                        contentDescription = "Redeem referral code",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                    Surface(
+                      shape = CircleShape,
+                      color = androidx.compose.ui.graphics.Color(0xFF1877F2),
+                      modifier = Modifier.align(Alignment.TopEnd).padding(9.dp).size(9.dp),
+                    ) {}
+                  }
+                }
               }
             }
+          } else {
+            // Header for other tabs (Feed, Ideas, Goals, Settings, etc.)
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                  modifier = Modifier.size(42.dp),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    IconButton(
+                      onClick = { scope.launch { drawerState.open() } },
+                      modifier = Modifier.testTag("open_drawer_button"),
+                    ) {
+                      Icon(
+                        imageVector = Icons.Rounded.Menu,
+                        contentDescription = "Open sidebar",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                      )
+                    }
+                    Surface(
+                      shape = CircleShape,
+                      color = statusDotColor,
+                      modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(8.dp),
+                    ) {}
+                  }
+                }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              IconButton(
-                onClick = { workspaceViewModel.selectTab(MuseNavTab.TASKS) },
-                modifier = Modifier.testTag("topbar_tasks_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Schedule,
-                  contentDescription = "Tasks & activity",
-                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text =
+                      when (workspaceState.activeTab) {
+                        MuseNavTab.CHAT -> workspaceState.activeSessionTitle
+                        MuseNavTab.FEED -> stringResource(R.string.tab_feed)
+                        MuseNavTab.IDEAS -> stringResource(R.string.tab_ideas)
+                        MuseNavTab.GOALS -> stringResource(R.string.tab_goals)
+                        MuseNavTab.SPACES -> stringResource(R.string.tab_library)
+                        MuseNavTab.TASKS -> stringResource(R.string.tab_tasks_activity)
+                        MuseNavTab.SETTINGS -> stringResource(R.string.tab_settings)
+                        MuseNavTab.SESSION_INSPECTOR -> stringResource(R.string.tab_session_inspector)
+                      },
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    text =
+                      "${workspaceState.overview.agentName.ifBlank { "Muse" }} • ${workspaceState.vmStatusMessage}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
               }
-              IconButton(
-                onClick = {
-                  newChatTitle = ""
-                  showNewChatDialog = true
-                },
-                modifier = Modifier.testTag("topbar_new_chat_button"),
-              ) {
-                Icon(
-                  imageVector = Icons.Rounded.Create,
-                  contentDescription = stringResource(R.string.cd_new_chat),
-                  tint = MaterialTheme.colorScheme.primary,
-                )
-              }
-              if (showInspectorShortcut) {
+
+              Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                  onClick = onOpenInspector,
-                  modifier = Modifier.testTag("topbar_inspector_button"),
+                  onClick = { workspaceViewModel.selectTab(MuseNavTab.TASKS) },
+                  modifier = Modifier.testTag("topbar_tasks_button"),
                 ) {
                   Icon(
-                    imageVector = Icons.Rounded.Http,
-                    contentDescription = stringResource(R.string.cd_open_inspector),
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = "Tasks & activity",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                   )
+                }
+                IconButton(
+                  onClick = {
+                    newChatTitle = ""
+                    showNewChatDialog = true
+                  },
+                  modifier = Modifier.testTag("topbar_new_chat_button"),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.Create,
+                    contentDescription = stringResource(R.string.cd_new_chat),
+                    tint = MaterialTheme.colorScheme.primary,
+                  )
+                }
+                if (showInspectorShortcut) {
+                  IconButton(
+                    onClick = onOpenInspector,
+                    modifier = Modifier.testTag("topbar_inspector_button"),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.Http,
+                      contentDescription = stringResource(R.string.cd_open_inspector),
+                      tint = MaterialTheme.colorScheme.primary,
+                    )
+                  }
                 }
               }
             }
