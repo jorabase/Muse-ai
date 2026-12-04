@@ -58,9 +58,6 @@ class MuseAuthRepository(context: Context) {
         builder.header("Referer", "$BASE_MUSE_URL/")
         builder.header("x-hatch-waterfall-id", waterfallId)
         builder.header("x-hatch-caa-reg-entry-point", ENTRY_POINT)
-        builder.header("Sec-Fetch-Site", "same-origin")
-        builder.header("Sec-Fetch-Mode", "cors")
-        builder.header("Sec-Fetch-Dest", "empty")
 
         val csrf = resolveActiveCsrfToken()
         if (!csrf.isNullOrBlank()) {
@@ -69,11 +66,6 @@ class MuseAuthRepository(context: Context) {
         if (original.header("Accept") == null) {
           builder.header("Accept", "application/json, text/plain, */*")
         }
-      } else {
-        builder.header("Sec-Fetch-Site", "none")
-        builder.header("Sec-Fetch-Mode", "navigate")
-        builder.header("Sec-Fetch-Dest", "document")
-        builder.header("Upgrade-Insecure-Requests", "1")
       }
     }
 
@@ -122,17 +114,25 @@ class MuseAuthRepository(context: Context) {
    */
   suspend fun initializeSession(): ApiCallOutcome<String?> =
     withContext(Dispatchers.IO) {
-      val primaryOutcome = fetchPageForCsrf("$BASE_MUSE_URL/")
-      if (primaryOutcome is ApiCallOutcome.Success && resolveActiveCsrfToken().isNullOrBlank()) {
-        val loginOutcome = fetchPageForCsrf("$BASE_MUSE_URL/login")
-        if (loginOutcome is ApiCallOutcome.Success && !resolveActiveCsrfToken().isNullOrBlank()) {
-          return@withContext loginOutcome
-        }
-      }
-      primaryOutcome
+      fetchPageForCsrf("$BASE_MUSE_URL/")
     }
 
   private fun fetchPageForCsrf(url: String): ApiCallOutcome<String?> {
+    val outcome = executeGetPage(url)
+    if (outcome is ApiCallOutcome.Failure && outcome.error.statusCode == 103) {
+      val redirectUrl =
+        Regex("""href=["']([^"']+)["']""")
+          .find(outcome.error.rawBody)
+          ?.groupValues
+          ?.getOrNull(1)
+      if (!redirectUrl.isNullOrBlank()) {
+        return executeGetPage(redirectUrl)
+      }
+    }
+    return outcome
+  }
+
+  private fun executeGetPage(url: String): ApiCallOutcome<String?> {
     val request =
       Request.Builder()
         .url(url)
@@ -163,8 +163,8 @@ class MuseAuthRepository(context: Context) {
       val trimmedEmail = email.trim()
       prefs.edit().putString(KEY_SAVED_EMAIL, trimmedEmail).apply()
 
-      // Ensure CSRF/session cookies exist before calling send-otp
-      if (resolveActiveCsrfToken().isNullOrBlank()) {
+      // Ensure initial cookies exist if CookieJar is empty
+      if (cookieJar.getAllCookiesSnapshot().isEmpty()) {
         initializeSession()
       }
 
