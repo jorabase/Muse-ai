@@ -7,6 +7,7 @@
     <string name="step_init">Init CSRF</string>
     <string name="step_email">Email</string>
     <string name="step_otp">Verify OTP</string>
+    <string name="step_account">Account</string>
     <string name="step_oidc">Meta OIDC</string>
     <string name="step_dashboard">Session</string>
 
@@ -40,6 +41,13 @@
     <string name="btn_verify_otp">Confirm &amp; Continue</string>
     <string name="btn_resend_otp">Resend OTP</string>
     <string name="btn_change_email">Change Email</string>
+
+    <!-- Account Selection Screen -->
+    <string name="account_select_heading">Choose an account</string>
+    <string name="account_select_description">We found an existing Meta account linked to %1$s. Select the profile to continue into Muse via /api/auth/native/select-account.</string>
+    <string name="account_select_transparency_note">Continuing adds Muse to this Meta Account so your profile and login settings stay connected.</string>
+    <string name="btn_continue_as_account">Continue as %1$s</string>
+    <string name="account_select_loading">Selecting account…</string>
 
     <!-- Register Completion Screen -->
     <string name="register_screen_heading">Complete your Meta Account</string>

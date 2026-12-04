@@ -299,7 +299,7 @@ class MuseAuthRepository(context: Context) {
       )
 
       if (outcome is ApiCallOutcome.Success) {
-        val isRegister = outcome.data.flow == "register" || outcome.data.hasMuseAccount == false
+        val isRegister = outcome.data.flow == "register"
         val events =
           if (isRegister) {
             listOf(
@@ -468,6 +468,19 @@ class MuseAuthRepository(context: Context) {
               )
             )
           )
+        } else if (data.registrationState == "account_selection_required") {
+          postCaaEvents(
+            listOf(
+              CaaEventItem(
+                table = "caa_login_client_events_rl",
+                eventName = "account_selection_shown",
+                eventCategory = "login_interaction",
+                eventFlow = "login_manual",
+                eventStep = "account_selector",
+                waterfallId = waterfallId,
+              )
+            )
+          )
         } else if (data.authMetaSession != null) {
           postCaaEvents(
             listOf(
@@ -483,6 +496,63 @@ class MuseAuthRepository(context: Context) {
             )
           )
         }
+      }
+      outcome
+    }
+
+  /**
+   * Step 2A (Multi/linked Meta account selector):
+   * POST https://muse.ai/api/auth/native/select-account
+   * Submits selected account_id + remember_device when confirm-otp returns registration_state="account_selection_required".
+   */
+  suspend fun selectAccount(
+    accountId: String,
+    rememberDevice: Boolean,
+  ): ApiCallOutcome<ConfirmOtpResponse> =
+    withContext(Dispatchers.IO) {
+      val payload =
+        json.encodeToString(
+          SelectAccountRequest(
+            accountId = accountId,
+            rememberDevice = rememberDevice,
+          )
+        )
+      val url = "$BASE_MUSE_URL/api/auth/native/select-account"
+      val request =
+        Request.Builder()
+          .url(url)
+          .post(payload.toRequestBody(jsonMediaType))
+          .header("Content-Type", "application/json")
+          .build()
+
+      val outcome =
+        executeRawCall(url, request) { code, bodyText ->
+          val parsed =
+            runCatching { json.decodeFromString<ConfirmOtpResponse>(bodyText) }
+              .getOrElse { ConfirmOtpResponse() }
+          val resolvedAccountId = parsed.authMetaSession?.frlAccountId
+          if (!resolvedAccountId.isNullOrBlank()) {
+            prefs.edit().putString(KEY_FRL_ACCOUNT_ID, resolvedAccountId).apply()
+          }
+          ApiCallOutcome.Success(parsed, code, bodyText)
+        }
+
+      if (outcome is ApiCallOutcome.Success) {
+        val loggedId = outcome.data.authMetaSession?.frlAccountId
+        postCaaEvents(
+          listOf(
+            CaaEventItem(
+              table = "caa_login_client_events_rl",
+              eventName = "login_success",
+              eventCategory = "login_success",
+              eventFlow = "login_manual",
+              eventStep = "account_selector",
+              loggedInIdentifier = loggedId,
+              extraClientData = mapOf("is_native" to "1", "is_2fa" to "false"),
+              waterfallId = waterfallId,
+            )
+          )
+        )
       }
       outcome
     }

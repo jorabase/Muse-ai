@@ -173,8 +173,11 @@ private fun PipelineStepper(activeStage: AuthStage, initPhase: InitPhase) {
     listOf(
       stringResource(R.string.step_init),
       stringResource(R.string.step_email),
-      if (activeStage == AuthStage.REGISTER_COMPLETION) "Sign-Up"
-      else stringResource(R.string.step_otp),
+      when (activeStage) {
+        AuthStage.REGISTER_COMPLETION -> "Sign-Up"
+        AuthStage.ACCOUNT_SELECTION -> stringResource(R.string.step_account)
+        else -> stringResource(R.string.step_otp)
+      },
       stringResource(R.string.step_oidc),
       stringResource(R.string.step_dashboard),
     )
@@ -183,7 +186,9 @@ private fun PipelineStepper(activeStage: AuthStage, initPhase: InitPhase) {
     when {
       activeStage == AuthStage.DASHBOARD -> 4
       activeStage == AuthStage.OIDC -> 3
-      activeStage == AuthStage.OTP || activeStage == AuthStage.REGISTER_COMPLETION -> 2
+      activeStage == AuthStage.OTP ||
+        activeStage == AuthStage.ACCOUNT_SELECTION ||
+        activeStage == AuthStage.REGISTER_COMPLETION -> 2
       initPhase == InitPhase.READY -> 1
       else -> 0
     }

@@ -67,6 +67,20 @@ data class AuthMetaSession(
 )
 
 @Serializable
+data class AccountProfileInfo(
+  val platform: String? = null,
+  @SerialName("display_name") val displayName: String = "",
+  @SerialName("profile_pic_url") val profilePicUrl: String? = null,
+)
+
+@Serializable
+data class SelectableAccount(
+  @SerialName("account_id") val accountId: String = "",
+  val profiles: List<AccountProfileInfo> = emptyList(),
+  @SerialName("account_status") val accountStatus: String? = null,
+)
+
+@Serializable
 data class ConfirmOtpResponse(
   @SerialName("redirect_to") val redirectTo: String? = null,
   @SerialName("auth_meta_session") val authMetaSession: AuthMetaSession? = null,
@@ -74,6 +88,15 @@ data class ConfirmOtpResponse(
   @SerialName("requires_name") val requiresName: Boolean? = null,
   @SerialName("masked_contact") val maskedContact: String? = null,
   val tos: TosInfo? = null,
+  val accounts: List<SelectableAccount> = emptyList(),
+  @SerialName("muse_link_transparency") val museLinkTransparency: Boolean? = null,
+  @SerialName("show_muse_transparency") val showMuseTransparency: Boolean? = null,
+)
+
+@Serializable
+data class SelectAccountRequest(
+  @SerialName("account_id") val accountId: String,
+  @SerialName("remember_device") val rememberDevice: Boolean = true,
 )
 
 @Serializable

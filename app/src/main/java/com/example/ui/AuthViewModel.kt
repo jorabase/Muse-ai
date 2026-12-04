@@ -9,6 +9,7 @@ import com.example.network.HttpInspectorEntry
 import com.example.network.MuseApiErrorDetail
 import com.example.network.MuseAuthRepository
 import com.example.network.PostLoginCallResult
+import com.example.network.SelectableAccount
 import com.example.network.SendOtpResponse
 import com.example.network.StoredCookie
 import com.example.network.TosInfo
@@ -34,6 +35,7 @@ enum class InitPhase {
 enum class AuthStage {
   EMAIL,
   OTP,
+  ACCOUNT_SELECTION,
   REGISTER_COMPLETION,
   OIDC,
   DASHBOARD,
@@ -43,6 +45,8 @@ sealed interface AuthNavEvent {
   data object ToEmail : AuthNavEvent
 
   data class ToOtp(val email: String) : AuthNavEvent
+
+  data object ToAccountSelection : AuthNavEvent
 
   data object ToRegisterCompletion : AuthNavEvent
 
@@ -63,6 +67,10 @@ data class AuthUiState(
   val dateOfBirth: String = "",
   val sendOtpResponse: SendOtpResponse? = null,
   val confirmOtpResponse: ConfirmOtpResponse? = null,
+  val selectableAccounts: List<SelectableAccount> = emptyList(),
+  val selectedAccountId: String? = null,
+  val museLinkTransparency: Boolean = false,
+  val showMuseTransparency: Boolean = false,
   val pendingTos: TosInfo? = null,
   val requiresName: Boolean = true,
   val maskedContact: String? = null,
@@ -280,9 +288,7 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
 
-    val isRegister =
-      _uiState.value.sendOtpResponse?.flow == "register" ||
-        _uiState.value.sendOtpResponse?.hasMuseAccount == false
+    val isRegister = _uiState.value.sendOtpResponse?.flow == "register"
 
     viewModelScope.launch {
       _uiState.update {
@@ -304,23 +310,108 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
           }
         }
         is ApiCallOutcome.Success -> {
-          val confirmData = confirmOutcome.data
-          if (confirmData.registrationState == "completion_required") {
-            _uiState.update {
-              it.copy(
-                isLoading = false,
-                loadingLabel = null,
-                confirmOtpResponse = confirmData,
-                pendingTos = confirmData.tos ?: it.pendingTos,
-                requiresName = confirmData.requiresName ?: true,
-                maskedContact = confirmData.maskedContact,
-                activeStage = AuthStage.REGISTER_COMPLETION,
-              )
-            }
-            _navEvents.tryEmit(AuthNavEvent.ToRegisterCompletion)
-          } else {
-            proceedToMetaOidc(confirmData)
+          handlePostOtpConfirmation(
+            data = confirmOutcome.data,
+            rawBody = confirmOutcome.rawBody,
+            statusCode = confirmOutcome.statusCode,
+            sourceEndpoint = "/api/auth/native/confirm-otp",
+          )
+        }
+      }
+    }
+  }
+
+  fun selectAccount(accountId: String) {
+    if (_uiState.value.isLoading) return
+    val remember = _uiState.value.rememberDevice
+    viewModelScope.launch {
+      _uiState.update {
+        it.copy(
+          isLoading = true,
+          selectedAccountId = accountId,
+          loadingLabel = "Selecting account via /api/auth/native/select-account…",
+          activeError = null,
+        )
+      }
+
+      when (val outcome = repository.selectAccount(accountId = accountId, rememberDevice = remember)) {
+        is ApiCallOutcome.Failure -> {
+          _uiState.update {
+            it.copy(
+              isLoading = false,
+              selectedAccountId = null,
+              loadingLabel = null,
+              activeError = outcome.error,
+            )
           }
+        }
+        is ApiCallOutcome.Success -> {
+          handlePostOtpConfirmation(
+            data = outcome.data,
+            rawBody = outcome.rawBody,
+            statusCode = outcome.statusCode,
+            sourceEndpoint = "/api/auth/native/select-account",
+          )
+        }
+      }
+    }
+  }
+
+  private suspend fun handlePostOtpConfirmation(
+    data: ConfirmOtpResponse,
+    rawBody: String,
+    statusCode: Int,
+    sourceEndpoint: String,
+  ) {
+    when {
+      data.registrationState == "account_selection_required" && data.accounts.isNotEmpty() -> {
+        _uiState.update {
+          it.copy(
+            isLoading = false,
+            loadingLabel = null,
+            confirmOtpResponse = data,
+            selectableAccounts = data.accounts,
+            selectedAccountId = data.accounts.firstOrNull()?.accountId,
+            museLinkTransparency = data.museLinkTransparency == true,
+            showMuseTransparency = data.showMuseTransparency == true,
+            activeStage = AuthStage.ACCOUNT_SELECTION,
+          )
+        }
+        _navEvents.tryEmit(AuthNavEvent.ToAccountSelection)
+      }
+      data.registrationState == "completion_required" -> {
+        _uiState.update {
+          it.copy(
+            isLoading = false,
+            loadingLabel = null,
+            confirmOtpResponse = data,
+            pendingTos = data.tos ?: it.pendingTos,
+            requiresName = data.requiresName ?: true,
+            maskedContact = data.maskedContact,
+            activeStage = AuthStage.REGISTER_COMPLETION,
+          )
+        }
+        _navEvents.tryEmit(AuthNavEvent.ToRegisterCompletion)
+      }
+      !data.authMetaSession?.frlAccessToken.isNullOrBlank() ||
+        !repository.cookieJar.getCookieValue("hatch_sess", "muse.ai").isNullOrBlank() -> {
+        proceedToMetaOidc(data)
+      }
+      else -> {
+        _uiState.update {
+          it.copy(
+            isLoading = false,
+            loadingLabel = null,
+            confirmOtpResponse = data,
+            activeError =
+              MuseApiErrorDetail(
+                endpoint = "https://muse.ai$sourceEndpoint",
+                statusCode = statusCode,
+                statusMessage =
+                  "Unsupported registration_state: ${data.registrationState ?: "missing_session"}",
+                rawBody = rawBody,
+              ),
+          )
         }
       }
     }

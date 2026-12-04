@@ -5,6 +5,7 @@ import com.example.network.CaaEventsBatchRequest
 import com.example.network.ConfirmOtpResponse
 import com.example.network.RegisterCompletionRequest
 import com.example.network.RestartAuthResponse
+import com.example.network.SelectAccountRequest
 import com.example.network.SendOtpResponse
 import com.example.network.VmWakeRequest
 import kotlinx.serialization.encodeToString
@@ -130,5 +131,27 @@ class MuseAuthUnitTest {
         )
       )
     assertTrue(wakeJson.contains(""""wake_trigger":"mount""""))
+
+    val accountSelectionJson =
+      """{"registration_state":"account_selection_required","accounts":[{"account_id":"0","profiles":[{"platform":"abra","display_name":"Fahim Miya","profile_pic_url":"https://example.com/pic.png"}],"account_status":"active"}],"muse_link_transparency":true,"show_muse_transparency":true}"""
+    val parsedSelection = json.decodeFromString<ConfirmOtpResponse>(accountSelectionJson)
+    assertEquals("account_selection_required", parsedSelection.registrationState)
+    assertEquals(1, parsedSelection.accounts.size)
+    assertEquals("0", parsedSelection.accounts[0].accountId)
+    assertEquals("active", parsedSelection.accounts[0].accountStatus)
+    assertEquals("abra", parsedSelection.accounts[0].profiles[0].platform)
+    assertEquals("Fahim Miya", parsedSelection.accounts[0].profiles[0].displayName)
+    assertEquals(true, parsedSelection.museLinkTransparency)
+    assertEquals(true, parsedSelection.showMuseTransparency)
+
+    val selectReqJson =
+      json.encodeToString(
+        SelectAccountRequest(
+          accountId = "0",
+          rememberDevice = true,
+        )
+      )
+    assertTrue(selectReqJson.contains(""""account_id":"0""""))
+    assertTrue(selectReqJson.contains(""""remember_device":true"""))
   }
 }

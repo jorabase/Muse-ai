@@ -47,6 +47,7 @@ import com.example.ui.AuthStage
 import com.example.ui.AuthViewModel
 import com.example.ui.components.LiveApiInspectorPane
 import com.example.ui.components.MuseAuthHeader
+import com.example.ui.screens.AccountSelectionScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EmailScreen
 import com.example.ui.screens.OtpScreen
@@ -58,6 +59,8 @@ import kotlinx.serialization.Serializable
 @Serializable data object RouteEmail
 
 @Serializable data class RouteOtp(val email: String)
+
+@Serializable data object RouteAccountSelection
 
 @Serializable data object RouteRegisterCompletion
 
@@ -98,6 +101,11 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
         }
         is AuthNavEvent.ToOtp -> {
           navController.navigate(RouteOtp(event.email)) {
+            launchSingleTop = true
+          }
+        }
+        AuthNavEvent.ToAccountSelection -> {
+          navController.navigate(RouteAccountSelection) {
             launchSingleTop = true
           }
         }
@@ -219,6 +227,15 @@ fun MuseAuthApp(viewModel: AuthViewModel = viewModel()) {
                 onVerifyOtp = viewModel::confirmOtpAndBootstrap,
                 onResendOtp = viewModel::resendOtp,
                 onChangeEmail = viewModel::returnToEmailStage,
+                onDismissError = viewModel::clearError,
+                onOpenInspector = openInspector,
+              )
+            }
+            composable<RouteAccountSelection> {
+              AccountSelectionScreen(
+                uiState = uiState,
+                onSelectAccount = viewModel::selectAccount,
+                onBackToEmail = viewModel::returnToEmailStage,
                 onDismissError = viewModel::clearError,
                 onOpenInspector = openInspector,
               )
