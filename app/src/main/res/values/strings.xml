@@ -69,4 +69,8 @@
     <string name="inspector_response_body">Response Body</string>
     <string name="inspector_error_label">Network / HTTP Error</string>
     <string name="copied_feedback">Copied to clipboard</string>
+    <string name="btn_copy_all_logs">Copy All</string>
+    <string name="btn_copy_errors_only">Copy Errors</string>
+    <string name="btn_copy_full_entry">Copy Full</string>
+    <string name="cd_copy_all_logs">Copy all HTTP diagnostic logs</string>
 </resources>

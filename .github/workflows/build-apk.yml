@@ -27,19 +27,15 @@ jobs:
         with:
           cache-read-only: false
 
-      - name: Cache release signing keystore (for consistent app updates)
-        id: keystore-cache
-        uses: actions/cache@v4
-        with:
-          path: .github/keystore
-          key: muse-auth-upload-keystore-v1
-
-      - name: Prepare consistent release signing keystore
+      - name: Prepare persistent release signing keystore and monotonic versionCode
         env:
           SECRET_KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          MONOTONIC_VC=$(( ( $(date -u +%s) - 1700000000 ) / 10 ))
+          echo "MONOTONIC_VERSION_CODE=$MONOTONIC_VC" >> "$GITHUB_ENV"
+
           if [ -n "$SECRET_KEYSTORE_B64" ]; then
             echo "$SECRET_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
             echo "KEYSTORE_PATH=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
@@ -72,7 +68,7 @@ jobs:
 
       - name: Build minified & shrunk single release APK
         env:
-          VERSION_CODE: ${{ github.run_number }}
+          VERSION_CODE: ${{ env.MONOTONIC_VERSION_CODE }}
           VERSION_NAME: 1.0.${{ github.run_number }}
         run: ./gradlew :app:assembleRelease --no-daemon
 
@@ -84,7 +80,7 @@ jobs:
           SIZE_MB=$(awk "BEGIN {printf \"%.2f\", $SIZE_BYTES/1048576}")
           {
             echo "### Muse Auth APK Build"
-            echo "- **Version**: \`1.0.${{ github.run_number }}\` (versionCode \`${{ github.run_number }}\`)"
+            echo "- **Version**: \`1.0.${{ github.run_number }}\` (versionCode \`${{ env.MONOTONIC_VERSION_CODE }}\`)"
             echo "- **Artifact**: \`MuseAuth-v1.0.${{ github.run_number }}.apk\`"
             echo "- **Compressed Size**: **${SIZE_MB} MB** (${SIZE_BYTES} bytes)"
           } >> "$GITHUB_STEP_SUMMARY"

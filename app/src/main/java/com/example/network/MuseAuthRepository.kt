@@ -63,6 +63,9 @@ class MuseAuthRepository(context: Context) {
         if (original.header("Referer") == null) {
           builder.header("Referer", "$BASE_MUSE_URL/")
         }
+        builder.header("Sec-Fetch-Site", "same-origin")
+        builder.header("Sec-Fetch-Mode", "cors")
+        builder.header("Sec-Fetch-Dest", "empty")
 
         val isAuthApi = path.startsWith("/api/auth/")
         if (isAuthApi && !path.endsWith("/caa-events")) {

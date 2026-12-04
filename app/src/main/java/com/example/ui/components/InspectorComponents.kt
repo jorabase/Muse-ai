@@ -1,8 +1,8 @@
 package com.example.ui.components
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,6 +39,7 @@ import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,8 +49,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -68,19 +71,84 @@ private enum class InspectorFilter {
   ERRORS,
 }
 
+private fun formatSingleEntryDiagnostic(
+  entry: HttpInspectorEntry,
+  compactHtmlBody: Boolean,
+  timeFormatter: SimpleDateFormat,
+): String = buildString {
+  appendLine("==================================================")
+  appendLine(
+    "#${entry.sequence} [${timeFormatter.format(Date(entry.timestampMs))}] ${entry.method} ${entry.url}"
+  )
+  appendLine(
+    "Status: ${entry.statusCode ?: "NETWORK_ERR"} ${entry.statusMessage} (${entry.durationMs}ms)"
+  )
+  if (!entry.errorMessage.isNullOrBlank()) {
+    appendLine("Error: ${entry.errorMessage}")
+  }
+  if (entry.requestHeaders.isNotEmpty()) {
+    appendLine("--- Request Headers (${entry.requestHeaders.size}) ---")
+    entry.requestHeaders.forEach { header ->
+      appendLine("  ${header.name}: ${header.value}")
+    }
+  }
+  if (!entry.requestBody.isNullOrBlank()) {
+    appendLine("--- Request Body ---")
+    appendLine(entry.requestBody)
+  }
+  if (entry.responseHeaders.isNotEmpty()) {
+    appendLine("--- Response Headers (${entry.responseHeaders.size}) ---")
+    entry.responseHeaders.forEach { header ->
+      appendLine("  ${header.name}: ${header.value}")
+    }
+  }
+  appendLine("--- Response Body ---")
+  val body = entry.responseBody
+  if (body.isNullOrBlank()) {
+    appendLine("(empty)")
+  } else if (
+    compactHtmlBody &&
+      body.length > 600 &&
+      (body.trimStart().startsWith("<!DOCTYPE", ignoreCase = true) ||
+        body.trimStart().startsWith("<html", ignoreCase = true))
+  ) {
+    appendLine("<HTML response (${body.length} chars) — first 300 chars:>")
+    appendLine(body.take(300) + "...")
+  } else {
+    appendLine(body)
+  }
+}
+
+private fun formatBatchDiagnosticLog(
+  entries: List<HttpInspectorEntry>,
+  label: String,
+  timeFormatter: SimpleDateFormat,
+): String = buildString {
+  appendLine("MUSE AUTH DIAGNOSTIC LOG ($label) • ${entries.size} entries")
+  appendLine("Generated: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}")
+  // Export chronologically (#1 -> #N) so issue diagnosis reads top-to-bottom
+  entries.sortedBy { it.sequence }.forEach { entry ->
+    append(formatSingleEntryDiagnostic(entry, compactHtmlBody = true, timeFormatter = timeFormatter))
+  }
+}
+
 @Composable
 fun LiveApiInspectorPane(
   entries: List<HttpInspectorEntry>,
   onClearLogs: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val clipboard = LocalClipboardManager.current
+  val context = LocalContext.current
+  val timeFormatter = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+
   var filter by rememberSaveable { mutableStateOf(InspectorFilter.ALL) }
-  val errorCount = remember(entries) { entries.count { it.isError } }
+  val errorEntries = remember(entries) { entries.filter { it.isError } }
   val filteredEntries =
     remember(entries, filter) {
       when (filter) {
         InspectorFilter.ALL -> entries
-        InspectorFilter.ERRORS -> entries.filter { it.isError }
+        InspectorFilter.ERRORS -> errorEntries
       }
     }
 
@@ -102,22 +170,63 @@ fun LiveApiInspectorPane(
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
-      IconButton(
-        onClick = onClearLogs,
-        enabled = entries.isNotEmpty(),
-        modifier = Modifier.testTag("inspector_clear_button"),
+
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
       ) {
-        Icon(
-          imageVector = Icons.Rounded.DeleteSweep,
-          contentDescription = stringResource(R.string.cd_clear_logs),
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        FilledTonalButton(
+          onClick = {
+            val dump =
+              formatBatchDiagnosticLog(
+                entries = filteredEntries,
+                label = if (filter == InspectorFilter.ERRORS) "ERRORS ONLY" else "ALL TRAFFIC",
+                timeFormatter = timeFormatter,
+              )
+            clipboard.setText(AnnotatedString(dump))
+            Toast.makeText(
+                context,
+                "Copied ${filteredEntries.size} full log entries",
+                Toast.LENGTH_SHORT,
+              )
+              .show()
+          },
+          enabled = filteredEntries.isNotEmpty(),
+          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+          modifier = Modifier.testTag("inspector_copy_all_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ContentCopy,
+            contentDescription = stringResource(R.string.cd_copy_all_logs),
+            modifier = Modifier.size(16.dp),
+          )
+          Spacer(Modifier.width(6.dp))
+          Text(
+            text =
+              if (filter == InspectorFilter.ERRORS) stringResource(R.string.btn_copy_errors_only)
+              else stringResource(R.string.btn_copy_all_logs),
+            style = MaterialTheme.typography.labelMedium,
+          )
+        }
+
+        IconButton(
+          onClick = onClearLogs,
+          enabled = entries.isNotEmpty(),
+          modifier = Modifier.testTag("inspector_clear_button"),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.DeleteSweep,
+            contentDescription = stringResource(R.string.cd_clear_logs),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
       }
     }
 
     Row(
       modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
       horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
     ) {
       FilterChip(
         selected = filter == InspectorFilter.ALL,
@@ -128,7 +237,7 @@ fun LiveApiInspectorPane(
       FilterChip(
         selected = filter == InspectorFilter.ERRORS,
         onClick = { filter = InspectorFilter.ERRORS },
-        label = { Text("${stringResource(R.string.inspector_errors)} ($errorCount)") },
+        label = { Text("${stringResource(R.string.inspector_errors)} (${errorEntries.size})") },
         modifier = Modifier.testTag("inspector_filter_errors"),
       )
     }
@@ -184,6 +293,7 @@ fun LiveApiInspectorPane(
 private fun HttpExchangeCard(entry: HttpInspectorEntry) {
   val extendedColors = LocalMuseExtendedColors.current
   val clipboard = LocalClipboardManager.current
+  val context = LocalContext.current
   var expanded by rememberSaveable(entry.id) { mutableStateOf(entry.sequence == 1 || entry.isError) }
   var selectedTab by rememberSaveable(entry.id) { mutableIntStateOf(0) }
 
@@ -292,30 +402,37 @@ private fun HttpExchangeCard(entry: HttpInspectorEntry) {
               text = "${entry.host} • ${timeFormatter.format(Date(entry.timestampMs))}",
               style = MaterialTheme.typography.labelSmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.weight(1f),
             )
-            IconButton(
+            TextButton(
               onClick = {
-                val dump = buildString {
-                  appendLine("${entry.method} ${entry.url}")
-                  appendLine("Status: ${entry.statusCode ?: "ERR"} ${entry.statusMessage} (${entry.durationMs}ms)")
-                  if (!entry.requestBody.isNullOrBlank()) {
-                    appendLine("\n--- Request Body ---")
-                    appendLine(entry.requestBody)
-                  }
-                  if (!entry.responseBody.isNullOrBlank()) {
-                    appendLine("\n--- Response Body ---")
-                    appendLine(entry.responseBody)
-                  }
-                }
+                val dump =
+                  formatSingleEntryDiagnostic(
+                    entry = entry,
+                    compactHtmlBody = false,
+                    timeFormatter = timeFormatter,
+                  )
                 clipboard.setText(AnnotatedString(dump))
+                Toast.makeText(
+                    context,
+                    "Copied #${entry.sequence} with headers & bodies",
+                    Toast.LENGTH_SHORT,
+                  )
+                  .show()
               },
-              modifier = Modifier.size(32.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+              modifier = Modifier.testTag("copy_entry_${entry.sequence}"),
             ) {
               Icon(
                 imageVector = Icons.Rounded.ContentCopy,
                 contentDescription = stringResource(R.string.cd_copy_value),
                 tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(16.dp),
+              )
+              Spacer(Modifier.width(5.dp))
+              Text(
+                text = stringResource(R.string.btn_copy_full_entry),
+                style = MaterialTheme.typography.labelSmall,
               )
             }
           }
@@ -408,12 +525,14 @@ fun CodeBlock(
             .horizontalScroll(rememberScrollState())
             .padding(10.dp)
       ) {
-        Text(
-          text = content,
-          style = MaterialTheme.typography.bodySmall,
-          fontFamily = JetBrainsMonoFontFamily,
-          color = MaterialTheme.colorScheme.onSurface,
-        )
+        SelectionContainer {
+          Text(
+            text = content,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = JetBrainsMonoFontFamily,
+            color = MaterialTheme.colorScheme.onSurface,
+          )
+        }
       }
     }
   }
@@ -436,26 +555,28 @@ private fun HeaderListBlock(headers: List<InspectorHeader>) {
     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     modifier = Modifier.fillMaxWidth(),
   ) {
-    Column(
-      modifier = Modifier.padding(10.dp),
-      verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-      headers.forEachIndexed { idx, header ->
-        Column {
-          Text(
-            text = header.name,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.primary,
-          )
-          Text(
-            text = header.value,
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = JetBrainsMonoFontFamily,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-        }
-        if (idx < headers.lastIndex) {
-          HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    SelectionContainer {
+      Column(
+        modifier = Modifier.padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        headers.forEachIndexed { idx, header ->
+          Column {
+            Text(
+              text = header.name,
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+              text = header.value,
+              style = MaterialTheme.typography.bodySmall,
+              fontFamily = JetBrainsMonoFontFamily,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+          if (idx < headers.lastIndex) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+          }
         }
       }
     }
