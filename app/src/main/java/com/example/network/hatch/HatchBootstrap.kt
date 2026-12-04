@@ -71,11 +71,25 @@ class HatchBootstrap(
       if (sessionObj != null) {
         vmId = sessionObj.str("vm_id") ?: sessionObj.str("vmName")
         gatewayUrl = sessionObj.str("gateway_url") ?: sessionObj.str("gatewayUrl")
+        val status = sessionObj.str("status")
+        if (vmId.isNullOrBlank() || status == "none" || status == "unavailable") {
+          val leaseObj = leaseStandardVm(accessToken)
+          if (leaseObj != null) {
+            vmId = leaseObj.str("vmName") ?: leaseObj.str("vm_id")
+            gatewayUrl = leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
+          }
+        }
         if (vmId.isNullOrBlank() && sessionObj.str("status") == "unavailable") {
           val issue = sessionObj["vm_resolution_issue"]?.let {
             runCatching { it.jsonObject.str("kind") }.getOrNull()
           }
           sessionUnavailableReason = issue ?: "unavailable"
+        }
+      } else {
+        val leaseObj = leaseStandardVm(accessToken)
+        if (leaseObj != null) {
+          vmId = leaseObj.str("vmName") ?: leaseObj.str("vm_id")
+          gatewayUrl = leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
         }
       }
 
@@ -99,7 +113,7 @@ class HatchBootstrap(
         }
       }
 
-      // 3. Fallback: lease VM via POST /api/hatch/lease-vm if account is new and has no assigned VM yet
+      // 3. Fallback: lease VM via POST /api/hatch/lease-vm if account still has no assigned VM
       if (vmId.isNullOrBlank()) {
         val leaseObj = leaseStandardVm(accessToken)
         if (leaseObj != null) {
@@ -170,6 +184,14 @@ class HatchBootstrap(
     }
 
   private fun fetchAccessToken(): String? {
+    runCatching {
+      val saveReq = Request.Builder()
+        .url("$BASE_MUSE_URL/api/auth/save-account")
+        .post(ByteArray(0).toRequestBody(null, 0, 0))
+        .build()
+      client.newCall(saveReq).execute().close()
+    }
+
     val req =
       Request.Builder()
         .url("$BASE_MUSE_URL/api/auth/check")
