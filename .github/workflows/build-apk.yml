@@ -29,7 +29,6 @@ jobs:
 
       - name: Cache release signing keystore (for consistent app updates)
         id: keystore-cache
-        if: ${{ secrets.KEYSTORE_BASE64 == '' }}
         uses: actions/cache@v4
         with:
           path: .github/keystore
@@ -50,7 +49,7 @@ jobs:
             mkdir -p .github/keystore
             KEYSTORE_FILE="$GITHUB_WORKSPACE/.github/keystore/upload-keystore.jks"
             if [ ! -f "$KEYSTORE_FILE" ]; then
-              keytool -genkeypair -v \
+              keytool -genkeypair -noprompt -v \
                 -keystore "$KEYSTORE_FILE" \
                 -alias upload \
                 -keyalg RSA \
