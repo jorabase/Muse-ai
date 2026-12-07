@@ -13,6 +13,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -32,14 +35,47 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 
+/**
+ * Exact gateway state machine from Part 3 §4 (`HatchGatewayConnectionState`,
+ * `HatchCvmAuthenticationState`, `HatchGatewayStateSnapshot`).
+ */
+sealed interface HatchGatewayConnectionState {
+  data object Connected : HatchGatewayConnectionState
+  data object Connecting : HatchGatewayConnectionState
+  data class Reconnecting(val attempt: Int) : HatchGatewayConnectionState
+  data class Disconnected(val reason: String = "NONE") : HatchGatewayConnectionState
+  data object Paused : HatchGatewayConnectionState
+  data object Resetting : HatchGatewayConnectionState
+  data class Error(val message: String, val retriesExhausted: Boolean = false) : HatchGatewayConnectionState
+}
+
+enum class HatchCvmAuthenticationState {
+  Disabled,
+  Verifying,
+  EnrollmentRequired,
+  Ready,
+  Failed,
+  RecoveryRequired,
+  VerificationFailed,
+}
+
+data class HatchGatewayStateSnapshot(
+  val connection: HatchGatewayConnectionState = HatchGatewayConnectionState.Disconnected("NONE"),
+  val authentication: HatchCvmAuthenticationState = HatchCvmAuthenticationState.Disabled,
+  val connectionCycle: Int = 0,
+  val vmId: String = "",
+)
+
 class HatchGatewayException(
   val status: Int,
   message: String,
+  val gatewayCode: String? = null,
 ) : RuntimeException(message)
 
 /**
- * Authenticated WebSocket + Noise_XX_25519_AESGCM_SHA256 transport to the user's personal
- * Hatch VM daemon/sentinel via wss://hatch.metaaivm.com/v1/noise.
+ * Encrypted WebSocket + Noise_XX_25519_AESGCM_SHA256 transport to the user's Confidential VM.
+ * Supports unary JSON RPCs, raw binary file/image reads over Noise (`/fs/read`, `/files/...`),
+ * and streaming NDJSON (`/chat/subscribe`).
  */
 class HatchGatewayClient(
   private val okHttpClient: OkHttpClient,
@@ -49,6 +85,9 @@ class HatchGatewayClient(
 ) {
   private val connectMutex = Mutex()
   private val sendMutex = Mutex()
+
+  private val _stateSnapshot = MutableStateFlow(HatchGatewayStateSnapshot())
+  val stateSnapshot: StateFlow<HatchGatewayStateSnapshot> = _stateSnapshot.asStateFlow()
 
   @Volatile
   private var activeSession: ActiveTunnelSession? = null
@@ -70,15 +109,51 @@ class HatchGatewayClient(
         return@withLock doubleCheck
       }
       doubleCheck?.close("reconnecting")
-      val fresh = openTunnelWithWakeRetry()
-      activeSession = fresh
-      fresh
+      updateState(
+        connection = HatchGatewayConnectionState.Connecting,
+        authentication = HatchCvmAuthenticationState.Verifying,
+        incrementCycle = true,
+      )
+      try {
+        val fresh = openTunnelWithWakeRetry()
+        activeSession = fresh
+        updateState(
+          connection = HatchGatewayConnectionState.Connected,
+          authentication = HatchCvmAuthenticationState.Ready,
+          vmId = fresh.bootstrap.vmId,
+        )
+        fresh
+      } catch (t: Throwable) {
+        updateState(
+          connection = HatchGatewayConnectionState.Error(t.message ?: "Connection failed", retriesExhausted = true),
+          authentication = HatchCvmAuthenticationState.Failed,
+        )
+        throw t
+      }
     }
   }
 
-  fun close() {
-    activeSession?.close("client_closed")
+  fun close(reason: String = "client_closed") {
+    activeSession?.close(reason)
     activeSession = null
+    updateState(
+      connection = HatchGatewayConnectionState.Disconnected("NONE"),
+      authentication = HatchCvmAuthenticationState.Disabled,
+    )
+  }
+
+  private fun updateState(
+    connection: HatchGatewayConnectionState = _stateSnapshot.value.connection,
+    authentication: HatchCvmAuthenticationState = _stateSnapshot.value.authentication,
+    vmId: String = _stateSnapshot.value.vmId,
+    incrementCycle: Boolean = false,
+  ) {
+    _stateSnapshot.value = _stateSnapshot.value.copy(
+      connection = connection,
+      authentication = authentication,
+      vmId = vmId,
+      connectionCycle = _stateSnapshot.value.connectionCycle + if (incrementCycle) 1 else 0,
+    )
   }
 
   private suspend fun openTunnelWithWakeRetry(): ActiveTunnelSession {
@@ -88,8 +163,13 @@ class HatchGatewayClient(
     var lastError: Throwable? = null
 
     for (attempt in 0..retryDelaysMs.size) {
+      if (attempt > 0) {
+        updateState(
+          connection = HatchGatewayConnectionState.Reconnecting(attempt),
+          vmId = bootstrap.vmId,
+        )
+      }
       try {
-        // Fresh request_id on every WS attempt
         return openSingleHandshake(bootstrap)
       } catch (e: UpgradeRetryableException) {
         lastError = e
@@ -107,75 +187,68 @@ class HatchGatewayClient(
 
     throw HatchGatewayException(
       502,
-      lastError?.message ?: "Personal VM is waking up or unavailable. Try again in a moment.",
+      lastError?.message ?: "Personal VM is waking up or unavailable. Try again shortly.",
+      gatewayCode = "http_502",
     )
   }
 
-  private class UpgradeRetryableException(val httpStatus: Int, message: String) :
-    RuntimeException(message)
+  private class UpgradeRetryableException(val httpStatus: Int, message: String) : RuntimeException(message)
 
   private suspend fun openSingleHandshake(bootstrap: HatchVmBootstrap): ActiveTunnelSession {
     val wsUrl = bootstrap.websocketUrl()
-    val request =
-      Request.Builder()
-        .url(wsUrl)
-        .header("Origin", "https://muse.ai")
-        .header("User-Agent", USER_AGENT)
-        .build()
+    val request = Request.Builder()
+      .url(wsUrl)
+      .header("Origin", "https://muse.ai")
+      .header("User-Agent", USER_AGENT)
+      .build()
 
     val openDeferred = CompletableDeferred<Unit>()
     val msg2Deferred = CompletableDeferred<ByteArray>()
     val noise = NoiseXXInitiator()
     val reassembler = WireCodec.NoiseReassembler()
     val streams = ConcurrentHashMap<Long, Channel<WireCodec.DecodedServiceFrame>>()
-
     var sessionHolder: ActiveTunnelSession? = null
 
-    val listener =
-      object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-          val m1 = noise.writeMessage1()
-          webSocket.send(m1.toByteString())
-          openDeferred.complete(Unit)
-        }
-
-        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-          val raw = bytes.toByteArray()
-          if (!msg2Deferred.isCompleted) {
-            msg2Deferred.complete(raw)
-            return
-          }
-          val session = sessionHolder ?: return
-          session.onEncryptedFrame(raw)
-        }
-
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-          val status = response?.code
-          val err =
-            if (status in listOf(502, 503, 504)) {
-              UpgradeRetryableException(status ?: 502, "Gateway waking (HTTP $status)")
-            } else {
-              IOException(
-                "WebSocket error${status?.let { " HTTP $it" } ?: ""}: ${t.message ?: t.javaClass.simpleName}",
-                t,
-              )
-            }
-          if (!openDeferred.isCompleted) openDeferred.completeExceptionally(err)
-          if (!msg2Deferred.isCompleted) msg2Deferred.completeExceptionally(err)
-          sessionHolder?.markDead(err)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-          webSocket.close(code, reason)
-        }
-
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-          val err = IOException("Gateway socket closed ($code: $reason)")
-          if (!openDeferred.isCompleted) openDeferred.completeExceptionally(err)
-          if (!msg2Deferred.isCompleted) msg2Deferred.completeExceptionally(err)
-          sessionHolder?.markDead(err)
-        }
+    val listener = object : WebSocketListener() {
+      override fun onOpen(webSocket: WebSocket, response: Response) {
+        val m1 = noise.writeMessage1()
+        webSocket.send(m1.toByteString())
+        openDeferred.complete(Unit)
       }
+
+      override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+        val raw = bytes.toByteArray()
+        if (!msg2Deferred.isCompleted) {
+          msg2Deferred.complete(raw)
+          return
+        }
+        sessionHolder?.onEncryptedFrame(raw)
+      }
+
+      override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        val status = response?.code
+        val err =
+          if (status in listOf(502, 503, 504)) {
+            UpgradeRetryableException(status ?: 502, "Gateway waking (HTTP $status)")
+          } else {
+            IOException("WebSocket failure${status?.let { " HTTP $it" } ?: ""}: ${t.message ?: t.javaClass.simpleName}", t)
+          }
+        if (!openDeferred.isCompleted) openDeferred.completeExceptionally(err)
+        if (!msg2Deferred.isCompleted) msg2Deferred.completeExceptionally(err)
+        sessionHolder?.markDead(err)
+      }
+
+      override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        webSocket.close(code, reason)
+      }
+
+      override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        val err = IOException("Gateway closed ($code: $reason)")
+        if (!openDeferred.isCompleted) openDeferred.completeExceptionally(err)
+        if (!msg2Deferred.isCompleted) msg2Deferred.completeExceptionally(err)
+        sessionHolder?.markDead(err)
+      }
+    }
 
     val ws = okHttpClient.newWebSocket(request, listener)
     try {
@@ -189,16 +262,15 @@ class HatchGatewayClient(
         }
       }
       val (txCipher, rxCipher) = noise.split()
-      val session =
-        ActiveTunnelSession(
-          bootstrap = bootstrap,
-          ws = ws,
-          txCipher = txCipher,
-          rxCipher = rxCipher,
-          reassembler = reassembler,
-          streams = streams,
-          sendMutex = sendMutex,
-        )
+      val session = ActiveTunnelSession(
+        bootstrap = bootstrap,
+        ws = ws,
+        txCipher = txCipher,
+        rxCipher = rxCipher,
+        reassembler = reassembler,
+        streams = streams,
+        sendMutex = sendMutex,
+      )
       sessionHolder = session
 
       inspectorStore.record { seq ->
@@ -217,7 +289,6 @@ class HatchGatewayClient(
           responseBody = "vm_id=${bootstrap.vmId} • gateway=${bootstrap.gatewayUrl}",
         )
       }
-
       return session
     } catch (e: Throwable) {
       ws.cancel()
@@ -225,9 +296,6 @@ class HatchGatewayClient(
     }
   }
 
-  /**
-   * Executes a unary HTTP-over-Noise RPC call against the personal VM and decodes the JSON envelope.
-   */
   suspend fun callJson(
     verb: String,
     path: String,
@@ -237,7 +305,8 @@ class HatchGatewayClient(
     emptyBody: Boolean = false,
   ): JsonElement =
     withContext(Dispatchers.IO) {
-      val raw = callRawWithRetry(verb, path, bodyJson, service, timeoutMs, emptyBody)
+      val (rawBytes, _) = callBytesWithRetry(verb, path, bodyJson?.toByteArray(Charsets.UTF_8), service, timeoutMs, emptyBody)
+      val raw = rawBytes.toString(Charsets.UTF_8)
       if (raw.isBlank()) return@withContext JsonObject(emptyMap())
       val parsed = json.parseToJsonElement(raw)
       if (parsed is JsonObject) {
@@ -251,19 +320,30 @@ class HatchGatewayClient(
       parsed
     }
 
-  private suspend fun callRawWithRetry(
+  suspend fun callBytes(
     verb: String,
     path: String,
-    bodyJson: String?,
+    bodyBytes: ByteArray? = null,
+    service: Int = WireCodec.SERVICE_DAEMON,
+    timeoutMs: Long = 35_000L,
+  ): Pair<ByteArray, List<WireCodec.WireHeader>> =
+    withContext(Dispatchers.IO) {
+      callBytesWithRetry(verb, path, bodyBytes, service, timeoutMs, emptyBody = bodyBytes == null)
+    }
+
+  private suspend fun callBytesWithRetry(
+    verb: String,
+    path: String,
+    bodyBytes: ByteArray?,
     service: Int,
     timeoutMs: Long,
     emptyBody: Boolean,
-  ): String {
+  ): Pair<ByteArray, List<WireCodec.WireHeader>> {
     var retried = false
     while (true) {
       try {
         val session = ensureConnected(forceReconnect = retried)
-        return executeUnary(session, verb, path, bodyJson, service, timeoutMs, emptyBody)
+        return executeUnaryBytes(session, verb, path, bodyBytes, service, timeoutMs, emptyBody)
       } catch (e: HatchGatewayException) {
         throw e
       } catch (e: Throwable) {
@@ -278,21 +358,21 @@ class HatchGatewayClient(
     }
   }
 
-  private suspend fun executeUnary(
+  private suspend fun executeUnaryBytes(
     session: ActiveTunnelSession,
     verb: String,
     path: String,
-    bodyJson: String?,
+    bodyBytes: ByteArray?,
     service: Int,
     timeoutMs: Long,
     emptyBody: Boolean,
-  ): String {
+  ): Pair<ByteArray, List<WireCodec.WireHeader>> {
     val startNs = System.nanoTime()
     val payloadBytes =
-      if (emptyBody || verb.equals("GET", ignoreCase = true) || bodyJson == null) {
+      if (emptyBody || verb.equals("GET", ignoreCase = true) || bodyBytes == null) {
         ByteArray(0)
       } else {
-        bodyJson.toByteArray(Charsets.UTF_8)
+        bodyBytes
       }
 
     val headers = mutableListOf(
@@ -306,6 +386,7 @@ class HatchGatewayClient(
 
     val (streamId, channel) = session.openStream(verb, path, headers, payloadBytes, service)
     val bodyOut = ByteArrayOutputStream()
+    var respHeaders = emptyList<WireCodec.WireHeader>()
     var status = -1
     var done = false
 
@@ -316,15 +397,12 @@ class HatchGatewayClient(
           when (val k = frame.kind) {
             is WireCodec.ServiceFrameKind.Response -> {
               status = k.response.status
-              if (k.response.body.isNotEmpty()) {
-                bodyOut.write(k.response.body)
-              }
+              respHeaders = k.response.headers
+              if (k.response.body.isNotEmpty()) bodyOut.write(k.response.body)
               done = k.response.endBody
             }
             is WireCodec.ServiceFrameKind.BodyChunk -> {
-              if (k.data.isNotEmpty()) {
-                bodyOut.write(k.data)
-              }
+              if (k.data.isNotEmpty()) bodyOut.write(k.data)
               done = k.endBody
             }
             is WireCodec.ServiceFrameKind.Reset -> {
@@ -339,7 +417,10 @@ class HatchGatewayClient(
     }
 
     val durationMs = (System.nanoTime() - startNs) / 1_000_000L
-    val bodyStr = bodyOut.toByteArray().toString(Charsets.UTF_8)
+    val rawBytes = bodyOut.toByteArray()
+    val contentType = respHeaders.firstOrNull { it.key.equals("content-type", true) }?.value ?: ""
+    val isBinary = contentType.startsWith("image/") || contentType.contains("octet-stream")
+    val previewStr = if (isBinary) "<binary ${rawBytes.size} bytes ($contentType)>" else rawBytes.toString(Charsets.UTF_8)
 
     inspectorStore.record { seq ->
       HttpInspectorEntry(
@@ -352,22 +433,26 @@ class HatchGatewayClient(
         statusMessage = if (status in 200..299) "Noise OK" else "Noise RPC $status",
         durationMs = durationMs,
         requestHeaders = headers.map { InspectorHeader(it.key, it.value) },
-        requestBody = bodyJson,
-        responseHeaders = emptyList(),
-        responseBody = if (bodyStr.length > 8_000) bodyStr.take(8_000) + "\n...[truncated]" else bodyStr,
+        requestBody = payloadBytes.takeIf { it.isNotEmpty() }?.toString(Charsets.UTF_8)?.take(4000),
+        responseHeaders = respHeaders.map { InspectorHeader(it.key, it.value) },
+        responseBody = if (previewStr.length > 8_000) previewStr.take(8_000) + "\n...[truncated]" else previewStr,
         errorMessage = if (status !in 200..299) "RPC HTTP $status" else null,
       )
     }
 
     if (status !in 200..299) {
-      throw HatchGatewayException(status, bodyStr.take(400).ifBlank { "RPC failed with HTTP $status" })
+      val gatewayErr = when (status) {
+        400 -> "http_400"
+        502 -> "http_502"
+        503 -> "http_503"
+        507 -> "http_507"
+        else -> null
+      }
+      throw HatchGatewayException(status, previewStr.take(400).ifBlank { "RPC failed with HTTP $status" }, gatewayErr)
     }
-    return bodyStr
+    return rawBytes to respHeaders
   }
 
-  /**
-   * Opens a long-lived or streaming NDJSON endpoint (e.g., /chat/subscribe or /chat/stream) over Noise.
-   */
   fun subscribeNdjson(
     verb: String,
     path: String,
@@ -393,18 +478,13 @@ class HatchGatewayClient(
         when (val k = frame.kind) {
           is WireCodec.ServiceFrameKind.Response -> {
             if (k.response.status >= 400) {
-              val errText = k.response.body.toString(Charsets.UTF_8)
-              throw HatchGatewayException(k.response.status, errText.take(300))
+              throw HatchGatewayException(k.response.status, k.response.body.toString(Charsets.UTF_8).take(300))
             }
-            if (k.response.body.isNotEmpty()) {
-              lineBuffer.append(k.response.body.toString(Charsets.UTF_8))
-            }
+            if (k.response.body.isNotEmpty()) lineBuffer.append(k.response.body.toString(Charsets.UTF_8))
             endBody = k.response.endBody
           }
           is WireCodec.ServiceFrameKind.BodyChunk -> {
-            if (k.data.isNotEmpty()) {
-              lineBuffer.append(k.data.toString(Charsets.UTF_8))
-            }
+            if (k.data.isNotEmpty()) lineBuffer.append(k.data.toString(Charsets.UTF_8))
             endBody = k.endBody
           }
           is WireCodec.ServiceFrameKind.Reset -> {
@@ -465,14 +545,13 @@ class HatchGatewayClient(
       val channel = Channel<WireCodec.DecodedServiceFrame>(Channel.UNLIMITED)
       streams[streamId] = channel
 
-      val appReq =
-        WireCodec.ApplicationRequest(
-          verb = verb.uppercase(),
-          path = path,
-          headers = headers,
-          body = body,
-          endBody = true,
-        )
+      val appReq = WireCodec.ApplicationRequest(
+        verb = verb.uppercase(),
+        path = path,
+        headers = headers,
+        body = body,
+        endBody = true,
+      )
       val serviceFrameBytes = WireCodec.encodeServiceFrameRequest(streamId, appReq)
       val envelopeBytes = WireCodec.encodeServiceRequest(service, serviceFrameBytes)
       val chunks = WireCodec.splitNoisePayload(envelopeBytes)
@@ -526,6 +605,6 @@ class HatchGatewayClient(
 
   companion object {
     private const val USER_AGENT =
-      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+      "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
   }
 }

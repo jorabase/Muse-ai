@@ -1,12 +1,14 @@
 package com.example.network.hatch
 
-import com.example.network.MuseAuthRepository
+import com.example.network.auth.HatchAuthRepository
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -16,6 +18,40 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+/**
+ * Exact gateway lease & wake models from Part 5 §3 (FetchLeasedVmV2ResponseJson / WakeVmRequestJson).
+ */
+@Serializable
+data class VmEntryV2Json(
+  @SerialName("vm_id") val vmId: String? = null,
+  @SerialName("vmName") val vmName: String? = null,
+  @SerialName("vm_ws_url") val vmWsUrl: String? = null,
+  @SerialName("endpoint_url") val endpointUrl: String? = null,
+  @SerialName("gateway_url") val gatewayUrl: String? = null,
+  @SerialName("vm_auth_token") val vmAuthToken: String? = null,
+  @SerialName("vm_notary_tokens") val vmNotaryTokens: List<String> = emptyList(),
+  @SerialName("notary_token_expiration_ts") val notaryTokenExpirationTs: Long? = null,
+  @SerialName("migration_state") val migrationState: String? = null,
+  val status: String? = null,
+)
+
+@Serializable
+data class CvmEligibilityJson(
+  val state: String? = null,
+)
+
+@Serializable
+data class FetchLeasedVmV2ResponseJson(
+  @SerialName("vm_list") val vmList: List<VmEntryV2Json> = emptyList(),
+  @SerialName("error_title") val errorTitle: String? = null,
+  @SerialName("error_summary") val errorSummary: String? = null,
+  @SerialName("backend_error_code") val backendErrorCode: String? = null,
+  @SerialName("retry_after_ms") val retryAfterMs: Long = 0L,
+  @SerialName("max_retry_count") val maxRetryCount: Int = 0,
+  @SerialName("cvm_eligibility") val cvmEligibility: CvmEligibilityJson? = null,
+  @SerialName("vm_lease_attestation_requested") val vmLeaseAttestationRequested: Boolean = false,
+)
+
 data class HatchVmBootstrap(
   val vmId: String,
   val gatewayUrl: String,
@@ -23,6 +59,8 @@ data class HatchVmBootstrap(
   val notaryToken: String?,
   val accessToken: String?,
   val locale: String,
+  val maxRetryCount: Int = 10,
+  val retryAfterMs: Long = 2000L,
 ) {
   fun websocketUrl(): String {
     val enc = { s: String -> URLEncoder.encode(s, "UTF-8") }
@@ -43,14 +81,19 @@ class HatchBootstrapException(
   message: String,
   val isGeoGatedOrWaitlist: Boolean = false,
   val isVmStarting: Boolean = false,
+  val problemCode: String? = null,
 ) : RuntimeException(message)
 
 /**
- * Discovers the user's personal Hatch VM on muse.ai and acquires the short-lived EdDSA admission
- * JWT + notary attestation token required to open the Noise XX WebSocket tunnel.
+ * Discovers the user's Confidential VM via:
+ * 1) `GET /api/session?vm_state=live`
+ * 2) `GET https://hatch-api.meta.ai/hatch/fetch_vms` (FetchLeasedVmV2ResponseJson)
+ * 3) `GET https://muse.ai/` HTML hydration fallback
+ * 4) `POST /api/hatch/lease-vm` & `POST https://hatch-api.meta.ai/hatch/lease_vm`
+ * Then wakes the VM via `POST /api/hatch/vm/wake` and acquires admission JWT + notary token.
  */
 class HatchBootstrap(
-  private val authRepository: MuseAuthRepository,
+  private val authRepository: HatchAuthRepository,
 ) {
   private val client = authRepository.httpClient
   private val json: Json = authRepository.jsonCodec
@@ -58,68 +101,75 @@ class HatchBootstrap(
 
   suspend fun bootstrap(wakeFirst: Boolean = true): HatchVmBootstrap =
     withContext(Dispatchers.IO) {
+      val persisted = authRepository.getPersistedSession()
       val accessToken = fetchAccessToken()
+        ?: persisted.abraAccessToken.ifBlank { persisted.frlAccessToken.ifBlank { null } }
 
-      // 1. Try GET /api/session first (cleanest official route)
       var vmId: String? = null
       var gatewayUrl: String? = null
       var initialAuthToken: String? = null
       var initialNotaryToken: String? = null
+      var maxRetryCount = 10
+      var retryAfterMs = 2_000L
       var locale = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
       var sessionUnavailableReason: String? = null
 
+      // 1. Official muse.ai /api/session?vm_state=live
       val sessionObj = getSessionJson()
       if (sessionObj != null) {
-        vmId = sessionObj.str("vm_id") ?: sessionObj.str("vmName")
-        gatewayUrl = sessionObj.str("endpoint_url") ?: sessionObj.str("gateway_url") ?: sessionObj.str("gatewayUrl")
+        vmId = sessionObj.str("vm_id", "vmName")
+        gatewayUrl = sessionObj.str("endpoint_url", "gateway_url", "gatewayUrl")
         val status = sessionObj.str("status")
         if (vmId.isNullOrBlank() || status == "none" || status == "unavailable") {
-          val leaseObj = leaseStandardVm(accessToken)
-          if (leaseObj != null) {
-            vmId = leaseObj.str("vmName") ?: leaseObj.str("vm_id")
-            gatewayUrl = leaseObj.str("endpoint_url") ?: leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
-          }
-        }
-        if (vmId.isNullOrBlank() && sessionObj.str("status") == "unavailable") {
           val issue = sessionObj["vm_resolution_issue"]?.let {
             runCatching { it.jsonObject.str("kind") }.getOrNull()
           }
-          sessionUnavailableReason = issue ?: "unavailable"
-        }
-      } else {
-        val leaseObj = leaseStandardVm(accessToken)
-        if (leaseObj != null) {
-          vmId = leaseObj.str("vmName") ?: leaseObj.str("vm_id")
-          gatewayUrl = leaseObj.str("endpoint_url") ?: leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
+          sessionUnavailableReason = issue ?: status
         }
       }
 
-      // 2. Fallback: scrape hydrated bootstrap fields from GET https://muse.ai/
+      // 2. Native APK route: hatch-api.meta.ai/hatch/fetch_vms
+      if (vmId.isNullOrBlank() && !accessToken.isNullOrBlank()) {
+        val fetched = fetchLeasedVmsNative(accessToken)
+        if (fetched != null) {
+          if (fetched.maxRetryCount > 0) maxRetryCount = fetched.maxRetryCount
+          if (fetched.retryAfterMs > 0) retryAfterMs = fetched.retryAfterMs
+          val firstVm = fetched.vmList.firstOrNull()
+          if (firstVm != null) {
+            vmId = firstVm.vmId?.takeIf { it.isNotBlank() } ?: firstVm.vmName?.takeIf { it.isNotBlank() }
+            gatewayUrl = firstVm.vmWsUrl ?: firstVm.endpointUrl ?: firstVm.gatewayUrl
+            initialAuthToken = firstVm.vmAuthToken
+            initialNotaryToken = firstVm.vmNotaryTokens.firstOrNull()
+          }
+        }
+      }
+
+      // 3. Fallback: scrape hydrated bootstrap fields from muse.ai/
       if (vmId.isNullOrBlank() || gatewayUrl.isNullOrBlank()) {
         val htmlBootstrap = scrapeHomeHtml()
         if (htmlBootstrap != null) {
           if (htmlBootstrap.isGeoGated) {
             throw HatchBootstrapException(
-              "Muse VM access is geo-gated or on waitlist for this IP region. Connect US/CA VPN and retry.",
+              "Muse VM access is geo-gated or waitlisted for this IP region. Connect US/CA VPN and retry.",
               isGeoGatedOrWaitlist = true,
             )
           }
           vmId = vmId?.takeIf { it.isNotBlank() } ?: htmlBootstrap.vmName
           gatewayUrl = gatewayUrl?.takeIf { it.isNotBlank() } ?: htmlBootstrap.gatewayUrl
-          initialAuthToken = htmlBootstrap.authToken
-          initialNotaryToken = htmlBootstrap.notaryToken
+          initialAuthToken = initialAuthToken ?: htmlBootstrap.authToken
+          initialNotaryToken = initialNotaryToken ?: htmlBootstrap.notaryToken
           if (!htmlBootstrap.locale.isNullOrBlank()) {
             locale = htmlBootstrap.locale.replace("_", "-")
           }
         }
       }
 
-      // 3. Fallback: lease VM via POST /api/hatch/lease-vm if account still has no assigned VM
+      // 4. Fallback: lease VM via POST /api/hatch/lease-vm
       if (vmId.isNullOrBlank()) {
         val leaseObj = leaseStandardVm(accessToken)
         if (leaseObj != null) {
-          vmId = leaseObj.str("vmName") ?: leaseObj.str("vm_id")
-          gatewayUrl = leaseObj.str("endpoint_url") ?: leaseObj.str("gatewayUrl") ?: leaseObj.str("gateway_url")
+          vmId = leaseObj.str("vmName", "vm_id")
+          gatewayUrl = leaseObj.str("endpoint_url", "gatewayUrl", "gateway_url")
         }
       }
 
@@ -129,7 +179,7 @@ class HatchBootstrap(
           if (sessionUnavailableReason != null) {
             "Personal Muse VM is currently $sessionUnavailableReason. Tap Reconnect in a few seconds."
           } else {
-            "Could not discover personal Muse VM ID from /api/session or muse.ai home. Verify active session or US/CA VPN."
+            "Could not discover your personal Muse VM ID. Verify active login session or US/CA VPN."
           },
           isVmStarting = sessionUnavailableReason != null,
         )
@@ -137,18 +187,21 @@ class HatchBootstrap(
       val resolvedGatewayUrl = gatewayUrl?.takeIf { it.isNotBlank() }
         ?: "wss://$resolvedVmId.metaaivm.com/"
 
+      authRepository.sessionStore.saveGatewayPrefs(
+        vmId = resolvedVmId,
+        gatewayUrl = resolvedGatewayUrl,
+        maxRetryCount = maxRetryCount,
+        retryAfterMs = retryAfterMs,
+      )
+
       if (wakeFirst) {
         wakeVm(resolvedVmId, accessToken, retryCount = 0, wakeTrigger = "mount")
       }
 
-      // 4. Refresh fresh Hatch admission token via POST /api/hatch/token
       val tokenPair = fetchHatchToken(resolvedGatewayUrl, resolvedVmId, accessToken)
       val finalAuthToken = tokenPair.first ?: initialAuthToken
         ?: throw HatchBootstrapException("Hatch admission token missing from /api/hatch/token response.")
-
-      val finalNotary = tokenPair.second
-        ?: initialNotaryToken
-        ?: fetchNotaryToken(resolvedVmId, accessToken)
+      val finalNotary = tokenPair.second ?: initialNotaryToken ?: fetchNotaryToken(resolvedVmId, accessToken)
 
       HatchVmBootstrap(
         vmId = resolvedVmId,
@@ -157,6 +210,8 @@ class HatchBootstrap(
         notaryToken = finalNotary,
         accessToken = accessToken,
         locale = locale,
+        maxRetryCount = maxRetryCount,
+        retryAfterMs = retryAfterMs,
       )
     }
 
@@ -168,7 +223,7 @@ class HatchBootstrap(
   ): Boolean =
     withContext(Dispatchers.IO) {
       val bodyJson =
-        """{"vm_id":${quoteJson(vmId)},"retry_count":$retryCount,"connect_attempt_id":${quoteJson(UUID.randomUUID().toString())},"wake_trigger":${quoteJson(wakeTrigger)},"open_id":${quoteJson(UUID.randomUUID().toString())},"away_ms":0}"""
+        """{"vm_id":${q(vmId)},"retry_count":$retryCount,"connect_attempt_id":${q(UUID.randomUUID().toString())},"wake_trigger":${q(wakeTrigger)},"open_id":${q(UUID.randomUUID().toString())},"away_ms":0}"""
       val builder =
         Request.Builder()
           .url("$BASE_MUSE_URL/api/hatch/vm/wake")
@@ -186,49 +241,34 @@ class HatchBootstrap(
     }
 
   suspend fun runInitialSetupProbe() = withContext(Dispatchers.IO) {
+    runCatching { client.newCall(Request.Builder().url("$BASE_MUSE_URL/?activation_view=setup").get().build()).execute().close() }
+    runCatching { client.newCall(Request.Builder().url("$BASE_MUSE_URL/api/consent/status").get().build()).execute().close() }
     runCatching {
-      val req = Request.Builder().url("$BASE_MUSE_URL/?activation_view=setup").get().build()
-      client.newCall(req).execute().close()
+      client.newCall(
+        Request.Builder()
+          .url("$BASE_MUSE_URL/api/hatch/stateful-sharing")
+          .post("""{"enabled":false}""".toRequestBody(jsonMediaType))
+          .header("Content-Type", "application/json")
+          .build()
+      ).execute().close()
     }
-    runCatching {
-      val req = Request.Builder().url("$BASE_MUSE_URL/api/consent/status").get().build()
-      client.newCall(req).execute().close()
-    }
-    runCatching {
-      val req = Request.Builder().url("$BASE_MUSE_URL/api/hatch/stateful-sharing")
-        .post("""{"enabled":false}""".toRequestBody(jsonMediaType))
-        .header("Content-Type", "application/json")
-        .build()
-      client.newCall(req).execute().close()
-    }
-    runCatching {
-      val req = Request.Builder().url("$BASE_MUSE_URL/api/hatch/trpc/links.getLinkShimInfo").get().build()
-      client.newCall(req).execute().close()
-    }
-    runCatching {
-      val req = Request.Builder().url("$BASE_MUSE_URL/api/hatch/feature-invites/mine").get().build()
-      client.newCall(req).execute().close()
-    }
-    runCatching {
-      val req = Request.Builder().url("$BASE_MUSE_URL/api/client-ip").get().build()
-      client.newCall(req).execute().close()
-    }
+    runCatching { client.newCall(Request.Builder().url("$BASE_MUSE_URL/api/hatch/trpc/links.getLinkShimInfo").get().build()).execute().close() }
+    runCatching { client.newCall(Request.Builder().url("$BASE_MUSE_URL/api/hatch/feature-invites/mine").get().build()).execute().close() }
   }
 
   private fun fetchAccessToken(): String? {
     runCatching {
-      val saveReq = Request.Builder()
-        .url("$BASE_MUSE_URL/api/auth/save-account")
-        .post(ByteArray(0).toRequestBody(null, 0, 0))
-        .build()
-      client.newCall(saveReq).execute().close()
+      client.newCall(
+        Request.Builder()
+          .url("$BASE_MUSE_URL/api/auth/save-account")
+          .post(ByteArray(0).toRequestBody(null, 0, 0))
+          .build()
+      ).execute().close()
     }
-
-    val req =
-      Request.Builder()
-        .url("$BASE_MUSE_URL/api/auth/check")
-        .post(ByteArray(0).toRequestBody(null, 0, 0))
-        .build()
+    val req = Request.Builder()
+      .url("$BASE_MUSE_URL/api/auth/check")
+      .post(ByteArray(0).toRequestBody(null, 0, 0))
+      .build()
     return runCatching {
       client.newCall(req).execute().use { resp ->
         val raw = resp.body?.string().orEmpty()
@@ -238,13 +278,28 @@ class HatchBootstrap(
     }.getOrNull()
   }
 
-  private fun getSessionJson(): JsonObject? {
+  private fun fetchLeasedVmsNative(accessToken: String): FetchLeasedVmV2ResponseJson? {
     val req =
       Request.Builder()
-        .url("$BASE_MUSE_URL/api/session?vm_state=live")
+        .url("${HatchAuthRepository.BASE_HATCH_API_URL}/hatch/fetch_vms")
         .get()
-        .header("Accept", "application/json")
+        .header("Authorization", "Bearer $accessToken")
         .build()
+    return runCatching {
+      client.newCall(req).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful || raw.isBlank()) return@use null
+        json.decodeFromString<FetchLeasedVmV2ResponseJson>(raw)
+      }
+    }.getOrNull()
+  }
+
+  private fun getSessionJson(): JsonObject? {
+    val req = Request.Builder()
+      .url("$BASE_MUSE_URL/api/session?vm_state=live")
+      .get()
+      .header("Accept", "application/json")
+      .build()
     return runCatching {
       client.newCall(req).execute().use { resp ->
         val raw = resp.body?.string().orEmpty()
@@ -264,35 +319,24 @@ class HatchBootstrap(
   )
 
   private fun scrapeHomeHtml(): HtmlScrapeResult? {
-    val req =
-      Request.Builder()
-        .url("$BASE_MUSE_URL/")
-        .get()
-        .header(
-          "Accept",
-          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        )
-        .build()
+    val req = Request.Builder()
+      .url("$BASE_MUSE_URL/")
+      .get()
+      .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+      .build()
 
     return try {
       client.newCall(req).execute().use { resp ->
         val html = resp.body?.string().orEmpty()
         val finalUrl = resp.request.url.toString()
-        val normalized =
-          html
-            .replace("&quot;", "\"")
-            .replace("\\\"", "\"")
-            .replace("\\/", "/")
-        val isGeoGated =
-          finalUrl.contains("/access", ignoreCase = true) ||
-            normalized.contains("\"isGeoGated\":true") ||
-            normalized.contains("Join the waitlist for Muse", ignoreCase = true)
+        val normalized = html.replace("&quot;", "\"").replace("\\\"", "\"").replace("\\/", "/")
+        val isGeoGated = finalUrl.contains("/access", ignoreCase = true) ||
+          normalized.contains("\"isGeoGated\":true") ||
+          normalized.contains("Join the waitlist for Muse", ignoreCase = true)
 
         HtmlScrapeResult(
-          gatewayUrl = findJsonStringField(normalized, "gatewayUrl")
-            ?: findJsonStringField(normalized, "activeGatewayUrl"),
-          vmName = findJsonStringField(normalized, "vmName")
-            ?: findJsonStringField(normalized, "vm_id"),
+          gatewayUrl = findJsonStringField(normalized, "gatewayUrl") ?: findJsonStringField(normalized, "activeGatewayUrl"),
+          vmName = findJsonStringField(normalized, "vmName") ?: findJsonStringField(normalized, "vm_id"),
           authToken = findJsonStringField(normalized, "authToken"),
           notaryToken = findJsonStringField(normalized, "notaryToken"),
           locale = findJsonStringField(normalized, "viewerLocale"),
@@ -305,11 +349,10 @@ class HatchBootstrap(
   }
 
   private fun leaseStandardVm(accessToken: String?): JsonObject? {
-    val builder =
-      Request.Builder()
-        .url("$BASE_MUSE_URL/api/hatch/lease-vm")
-        .post("""{"vmType":"standard"}""".toRequestBody(jsonMediaType))
-        .header("Content-Type", "application/json")
+    val builder = Request.Builder()
+      .url("$BASE_MUSE_URL/api/hatch/lease-vm")
+      .post("""{"vmType":"standard"}""".toRequestBody(jsonMediaType))
+      .header("Content-Type", "application/json")
     if (!accessToken.isNullOrBlank()) {
       builder.header("Authorization", "Bearer $accessToken")
     }
@@ -327,37 +370,32 @@ class HatchBootstrap(
     vmId: String,
     accessToken: String?,
   ): Pair<String?, String?> {
-    val payload =
-      """{"vmAddress":${quoteJson(gatewayUrl)},"vmName":${quoteJson(vmId)}}"""
-    val builder =
-      Request.Builder()
-        .url("$BASE_MUSE_URL/api/hatch/token")
-        .post(payload.toRequestBody(jsonMediaType))
-        .header("Content-Type", "application/json")
+    val payload = """{"vmAddress":${q(gatewayUrl)},"vmName":${q(vmId)}}"""
+    val builder = Request.Builder()
+      .url("$BASE_MUSE_URL/api/hatch/token")
+      .post(payload.toRequestBody(jsonMediaType))
+      .header("Content-Type", "application/json")
     if (!accessToken.isNullOrBlank()) {
       builder.header("Authorization", "Bearer $accessToken")
     }
     return client.newCall(builder.build()).execute().use { resp ->
       val raw = resp.body?.string().orEmpty()
       if (!resp.isSuccessful) {
-        throw HatchBootstrapException(
-          "POST /api/hatch/token failed (${resp.code}): ${raw.take(220)}"
-        )
+        throw HatchBootstrapException("POST /api/hatch/token failed (${resp.code}): ${raw.take(220)}")
       }
       val obj = json.parseToJsonElement(raw).jsonObject
       val tok = obj.str("token")
-      val notary = obj.str("notary_token") ?: obj.str("notaryToken")
+      val notary = obj.str("notary_token", "notaryToken")
       tok to notary
     }
   }
 
   private fun fetchNotaryToken(vmId: String, accessToken: String?): String? {
-    val payload = """{"vmName":${quoteJson(vmId)}}"""
-    val builder =
-      Request.Builder()
-        .url("$BASE_MUSE_URL/api/hatch/noise-notary-token")
-        .post(payload.toRequestBody(jsonMediaType))
-        .header("Content-Type", "application/json")
+    val payload = """{"vmName":${q(vmId)}}"""
+    val builder = Request.Builder()
+      .url("$BASE_MUSE_URL/api/hatch/noise-notary-token")
+      .post(payload.toRequestBody(jsonMediaType))
+      .header("Content-Type", "application/json")
     if (!accessToken.isNullOrBlank()) {
       builder.header("Authorization", "Bearer $accessToken")
     }
@@ -365,34 +403,31 @@ class HatchBootstrap(
       client.newCall(builder.build()).execute().use { resp ->
         val raw = resp.body?.string().orEmpty()
         if (!resp.isSuccessful || raw.isBlank()) return@use null
-        val obj = json.parseToJsonElement(raw).jsonObject
-        obj.str("notaryToken") ?: obj.str("notary_token")
+        json.parseToJsonElement(raw).jsonObject.str("notaryToken", "notary_token")
       }
     }.getOrNull()
   }
 
   private fun deriveVmIdFromGateway(gatewayUrl: String?): String? {
     if (gatewayUrl.isNullOrBlank()) return null
-    val host =
-      gatewayUrl
-        .removePrefix("wss://")
-        .removePrefix("https://")
-        .substringBefore("/")
+    val host = gatewayUrl.removePrefix("wss://").removePrefix("https://").substringBefore("/")
     return host.substringBefore(".").takeIf { it.isNotBlank() && it != "hatch" }
   }
 
   private fun findJsonStringField(text: String, field: String): String? {
     val regex = Regex(""""${Regex.escape(field)}"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""")
-    val match = regex.find(text) ?: return null
-    return match.groupValues.getOrNull(1)
+    return regex.find(text)?.groupValues?.getOrNull(1)
   }
 
-  private fun JsonObject.str(key: String): String? =
-    this[key]?.let { el ->
-      runCatching { el.jsonPrimitive.contentOrNull }.getOrNull()
-    }?.takeIf { it.isNotBlank() }
+  private fun JsonObject.str(vararg keys: String): String? {
+    for (key in keys) {
+      val v = this[key]?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
+      if (!v.isNullOrBlank()) return v
+    }
+    return null
+  }
 
-  private fun quoteJson(value: String): String =
+  private fun q(value: String): String =
     buildString {
       append('"')
       for (c in value) {

@@ -1,18 +1,28 @@
 package com.example.network.workspace
 
-import com.example.network.MuseAuthRepository
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import com.example.network.auth.HatchAuthRepository
 import com.example.network.hatch.HatchBootstrap
 import com.example.network.hatch.HatchGatewayClient
-import java.util.TimeZone
+import com.example.network.hatch.HatchGatewayException
+import com.example.network.hatch.HatchGatewayStateSnapshot
+import com.example.network.hatch.VmMediaFetcher
+import com.example.network.hatch.WireCodec
+import com.example.network.workspace.MuseJsonParsers.str
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -21,536 +31,630 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-sealed interface ChatStreamUpdate {
-  data class DeltaText(val delta: String) : ChatStreamUpdate
-
-  data class StatusUpdate(val text: String) : ChatStreamUpdate
-
-  data class FinalReply(val message: ChatMessageItem) : ChatStreamUpdate
-}
+data class SendMessageResult(
+  val sessionId: String,
+  val replyMessage: ChatMessageItem,
+)
 
 /**
- * Production Muse workspace repository talking to the user's personal Hatch VM over
- * encrypted Noise XX WebSocket RPCs. Zero mock/dummy data.
+ * Full-fidelity Muse Workspace repository backed by:
+ * - Encrypted Confidential VM Noise Gateway (`HatchGatewayClient`)
+ * - Official `muse.ai/api/...` HTTP endpoints
+ * - Persisted GraphQL (`MuseGraphQLClient`)
  */
 class MuseWorkspaceRepository(
-  private val authRepository: MuseAuthRepository,
+  private val appContext: Context,
+  val authRepository: HatchAuthRepository,
 ) {
-  private val json: Json = authRepository.jsonCodec
-  private val bootstrap = HatchBootstrap(authRepository)
-  val gateway =
-    HatchGatewayClient(
-      okHttpClient = authRepository.httpClient,
-      bootstrapService = bootstrap,
-      inspectorStore = authRepository.inspectorStore,
-      json = json,
-    )
+  val bootstrapService = HatchBootstrap(authRepository)
+  val gatewayClient = HatchGatewayClient(
+    okHttpClient = authRepository.httpClient,
+    bootstrapService = bootstrapService,
+    inspectorStore = authRepository.inspectorStore,
+    json = authRepository.jsonCodec,
+  )
+  val graphQLClient = MuseGraphQLClient(authRepository)
 
-  @Volatile
-  private var registeredForVmId: String? = null
+  val gatewayStateFlow: StateFlow<HatchGatewayStateSnapshot> = gatewayClient.stateSnapshot
 
-  suspend fun connectAndRegister(): String {
-    val session = gateway.ensureConnected()
-    val vmId = session.bootstrap.vmId
-    if (registeredForVmId != vmId) {
-      val nodeId = authRepository.getOrCreateNodeId()
-      val capBody =
-        """{"client_id":${q(nodeId)},"platform":"android","display_name":"Muse Auth Android","version":"1.0","capabilities":{"data_sources":{},"device_commands":{},"hatch_app_commands":{},"rendering":{"supported_presentations":["image","file","external_link","internal_link_action_card","space_build_completed","browser_task","option"]}}}"""
-      val nodeBody =
-        """{"node_id":${q(nodeId)},"display_name":"Muse Auth Android","platform":"android","commands_v2":{"ping":{"description":"Connection liveness check"}}}"""
+  private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-      runCatching { gateway.callJson("POST", "/client/register-capabilities", capBody) }
-      runCatching { gateway.callJson("POST", "/api/nodes/register", nodeBody) }
-      registeredForVmId = vmId
+  suspend fun connectGateway(forceReconnect: Boolean = false): HatchGatewayStateSnapshot {
+    gatewayClient.ensureConnected(forceReconnect = forceReconnect)
+    return gatewayClient.stateSnapshot.value
+  }
+
+  fun disconnectGateway(reason: String = "user_disconnected") {
+    gatewayClient.close(reason)
+  }
+
+  // ==================== 1. SESSIONS (Active, Archived, Pin, Rename, Delete) ====================
+
+  suspend fun fetchSessions(
+    view: String = "active",
+    cursor: String? = null,
+    limit: Int = 20,
+  ): Pair<List<ChatSessionSummary>, String?> {
+    val isArchived = view == "archived"
+    val query = buildString {
+      append("?limit=").append(limit)
+      append("&view=").append(view)
+      if (!cursor.isNullOrBlank()) append("&cursor=").append(URLEncoder.encode(cursor, "UTF-8"))
     }
-    return vmId
+    return try {
+      val jsonEl = gatewayClient.callJson("GET", "/session/list$query", timeoutMs = 20_000L)
+      MuseJsonParsers.parseSessionsPage(jsonEl, defaultArchived = isArchived)
+    } catch (e: HatchGatewayException) {
+      if (e.status == 404) {
+        val httpEl = fetchMuseHttpJson("/api/session/list$query")
+        if (httpEl != null) return MuseJsonParsers.parseSessionsPage(httpEl, defaultArchived = isArchived)
+      }
+      throw e
+    }
   }
 
-  fun disconnect() {
-    registeredForVmId = null
-    gateway.close()
+  suspend fun fetchSessionDetail(sessionId: String): ChatSessionSummary? {
+    val encId = URLEncoder.encode(sessionId, "UTF-8")
+    return try {
+      val el = gatewayClient.callJson("GET", "/session/list/$encId", timeoutMs = 15_000L)
+      MuseJsonParsers.parseSingleSession(el)
+    } catch (e: HatchGatewayException) {
+      if (e.status == 404) {
+        val httpEl = fetchMuseHttpJson("/api/session/list/$encId")
+        if (httpEl != null) return MuseJsonParsers.parseSingleSession(httpEl)
+      }
+      null
+    }
   }
 
-  suspend fun listSessions(): List<ChatSessionSummary> {
-    connectAndRegister()
-    val res = gateway.callJson("GET", "/api/session/list")
-    return MuseJsonParsers.parseSessions(res)
+  suspend fun startNewSession(title: String? = null): String {
+    val body = if (!title.isNullOrBlank()) """{"title":${q(title)}}""" else "{}"
+    val el = try {
+      gatewayClient.callJson("POST", "/session/start", bodyJson = body)
+    } catch (_: Throwable) {
+      gatewayClient.callJson("POST", "/api/session/start", bodyJson = body)
+    }
+    val obj = el as? JsonObject
+    return obj?.str("session_id", "sessionId", "id")
+      ?: UUID.randomUUID().toString()
   }
 
-  suspend fun createSession(title: String? = null): String {
-    connectAndRegister()
-    val startRes =
-      gateway.callJson(
-        "POST",
-        "/session/start",
-        """{"origin":"fresh","lifecycle":"persistent"}""",
-      )
-    val obj = startRes as? JsonObject
-    val sid =
-      obj?.get("session_id")?.jsonPrimitive?.contentOrNull
-        ?: obj?.get("id")?.jsonPrimitive?.contentOrNull
-        ?: throw IllegalStateException("Server did not return session_id from /session/start")
-    if (!title.isNullOrBlank()) {
-      runCatching {
-        renameSession(sid, title.trim())
+  suspend fun renameSession(sessionId: String, newTitle: String) {
+    val trimmed = newTitle.trim()
+    if (trimmed.length > 120) {
+      throw IllegalArgumentException("TITLE_TOO_LONG: Title must be at most 120 characters.")
+    }
+    val payload = """{"method":"/api/session/rename","session_id":${q(sessionId)},"title":${q(trimmed)}}"""
+    try {
+      gatewayClient.callJson("POST", "/session/rename", bodyJson = payload)
+    } catch (e: HatchGatewayException) {
+      if (e.message?.contains("120 characters", true) == true) {
+        throw IllegalArgumentException("TITLE_TOO_LONG: Title must be at most 120 characters.")
+      }
+      if (e.status == 404) {
+        postMuseHttpJson("/api/session/rename", payload)
+      } else {
+        throw e
       }
     }
-    return sid
   }
 
-  suspend fun renameSession(sessionId: String, title: String) {
-    connectAndRegister()
-    gateway.callJson(
-      "POST",
-      "/session/rename",
-      """{"session_id":${q(sessionId)},"title":${q(title)}}""",
-    )
+  suspend fun pinSession(sessionId: String, pin: Boolean) {
+    val path = if (pin) "/session/pin" else "/session/unpin"
+    val payload = """{"method":"/api$path","session_id":${q(sessionId)},"pinned":$pin}"""
+    try {
+      gatewayClient.callJson("POST", path, bodyJson = payload)
+    } catch (e: HatchGatewayException) {
+      if (e.status == 404) postMuseHttpJson("/api$path", payload) else throw e
+    }
   }
 
-  suspend fun setSessionPinned(sessionId: String, pinned: Boolean) {
-    connectAndRegister()
-    val path = if (pinned) "/session/pin" else "/session/unpin"
-    gateway.callJson("POST", path, """{"session_id":${q(sessionId)}}""")
+  suspend fun archiveSession(sessionId: String, archive: Boolean) {
+    val path = if (archive) "/session/archive" else "/session/unarchive"
+    val payload = """{"method":"/api$path","session_id":${q(sessionId)},"archived":$archive}"""
+    try {
+      gatewayClient.callJson("POST", path, bodyJson = payload)
+    } catch (e: HatchGatewayException) {
+      if (e.status == 404) postMuseHttpJson("/api$path", payload) else throw e
+    }
   }
 
   suspend fun deleteSession(sessionId: String) {
-    connectAndRegister()
-    gateway.callJson("POST", "/session/delete", """{"session_id":${q(sessionId)}}""")
-  }
-
-  suspend fun fetchHistory(sessionId: String? = null, limit: Int = 60): Pair<Long, List<ChatMessageItem>> {
-    connectAndRegister()
-    val query =
-      buildString {
-        append("/chat/history?limit=").append(limit)
-        if (!sessionId.isNullOrBlank()) {
-          append("&session_id=").append(java.net.URLEncoder.encode(sessionId, "UTF-8"))
-        }
+    val payload = """{"method":"/api/session/delete","session_id":${q(sessionId)}}"""
+    try {
+      gatewayClient.callJson("POST", "/session/delete", bodyJson = payload)
+    } catch (e: HatchGatewayException) {
+      if (e.message?.contains("voice_call_active", true) == true) {
+        throw IllegalStateException("End your active voice call before deleting this chat session.")
       }
-    val res = gateway.callJson("GET", query)
-    return MuseJsonParsers.parseHistoryEvents(res)
-  }
-
-  suspend fun searchChats(queryText: String, sessionId: String? = null): List<ChatSessionSummary> {
-    connectAndRegister()
-    val qEnc = java.net.URLEncoder.encode(queryText, "UTF-8")
-    val path =
-      if (sessionId.isNullOrBlank()) "/chat/search?query=$qEnc&limit=25"
-      else "/chat/search?query=$qEnc&limit=25&session_id=${java.net.URLEncoder.encode(sessionId, "UTF-8")}"
-    val res = gateway.callJson("GET", path) as? JsonObject ?: return emptyList()
-    val hits = res["hits"]?.jsonArray ?: return emptyList()
-    val seen = LinkedHashMap<String, ChatSessionSummary>()
-    for (el in hits) {
-      val hit = el as? JsonObject ?: continue
-      val sess = hit["session"] as? JsonObject ?: continue
-      val sid = sess["session_id"]?.jsonPrimitive?.contentOrNull ?: continue
-      if (!seen.containsKey(sid)) {
-        val snippet = hit["snippet"]?.jsonPrimitive?.contentOrNull?.let(MuseJsonParsers::stripIsolates)
-        seen[sid] =
-          ChatSessionSummary(
-            sessionId = sid,
-            title = MuseJsonParsers.stripIsolates(sess["title"]?.jsonPrimitive?.contentOrNull ?: "Matched chat"),
-            isThread = true,
-            pinned = false,
-            archived = false,
-            updatedAtMs = 0L,
-            unreadCount = 0,
-            lastPreview = snippet,
-          )
-      }
+      if (e.status == 404) postMuseHttpJson("/api/session/delete", payload) else throw e
     }
-    return seen.values.toList()
+  }
+
+  suspend fun hasUnreadThreads(): Boolean {
+    return runCatching {
+      val obj = fetchMuseHttpJson("/api/session/has-unread-threads") as? JsonObject
+      obj?.get("has_unread_threads")?.jsonPrimitive?.booleanOrNull ?: false
+    }.getOrDefault(false)
+  }
+
+  suspend fun fetchChatHistory(sessionId: String): List<ChatMessageItem> {
+    val body = """{"session_id":${q(sessionId)}}"""
+    val el = try {
+      gatewayClient.callJson("POST", "/chat/history", bodyJson = body, timeoutMs = 25_000L)
+    } catch (_: Throwable) {
+      gatewayClient.callJson("GET", "/chat/history?session_id=${URLEncoder.encode(sessionId, "UTF-8")}", timeoutMs = 25_000L)
+    }
+    return MuseJsonParsers.parseChatHistory(el)
   }
 
   /**
-   * Streams live deltas via /chat/subscribe when main chat is active and guarantees final reply
-   * delivery via /chat/history seq tracking for both main chat and side chats.
+   * Sends a message (with optional uploaded photo attachments) and collects BOTH
+   * streaming text deltas AND all generated image presentations / artifacts / files.
    */
   suspend fun sendMessageAndCollectReply(
-    text: String,
-    sessionId: String?,
-    baselineSeq: Long,
-    onDeltaText: (String) -> Unit,
-    onStatusText: (String) -> Unit,
-  ): List<ChatMessageItem> {
-    connectAndRegister()
-    val nodeId = authRepository.getOrCreateNodeId()
-    val tz = TimeZone.getDefault().id.ifBlank { "UTC" }
-    val sendStartMs = System.currentTimeMillis()
+    sessionId: String,
+    promptText: String,
+    photoAttachments: List<PendingPhotoAttachment> = emptyList(),
+    onStreamingUpdate: (partialText: String, partialMedia: List<ChatMediaAttachment>) -> Unit,
+  ): SendMessageResult = coroutineScope {
+    val activeSessionId = sessionId.ifBlank { startNewSession() }
+    val uploadedMediaRefs = mutableListOf<String>()
 
-    val streamPayload =
-      buildString {
-        append("""{"items":[{"type":"text","text":${q(text)}}],""")
-        append(""""node_id":${q(nodeId)},""")
-        append(""""capabilities":["chat_cancel","delta_stream","custom_reactions","custom_reactions_facebook_thumbs_up_v1"],""")
-        append(""""timezone":${q(tz)}""")
-        if (!sessionId.isNullOrBlank()) {
-          append(""","session_id":${q(sessionId)},"metadata":{"thread_is_dictation_used":false}""")
-        }
-        append("}")
+    for (photo in photoAttachments) {
+      val uploaded = uploadPhotoToVmOrMuse(photo)
+      if (uploaded != null) {
+        uploadedMediaRefs.add(uploaded)
       }
+    }
 
-    val sendRes = gateway.callJson("POST", "/chat/stream", streamPayload, timeoutMs = 45_000L)
-    val sentMessageId =
-      (sendRes as? JsonObject)?.get("message_id")?.jsonPrimitive?.contentOrNull
+    val subscribePayload = """{"session_id":${q(activeSessionId)}}"""
+    val deltaText = StringBuilder()
+    val streamedAttachments = mutableListOf<ChatMediaAttachment>()
+    val streamedQuickReplies = mutableListOf<String>()
+    var sawMessageDone = false
+    var sawToolOrPresentationActivity = false
+    var lastEventAtMs = System.currentTimeMillis()
+    var finalReplyFromEvent: ChatMessageItem? = null
 
-    // Subscribe in parallel to collect live text deltas (primarily on main chat) while also
-    // polling /chat/history after `baselineSeq` as authoritative fallback for side chats / media.
-    val deadlineMs = System.currentTimeMillis() + 180_000L
-    var seenSeq = baselineSeq
-    val collectedReplies = mutableListOf<ChatMessageItem>()
-    val seenIds = HashSet<String>()
-
-    // Give a brief live subscribe window for main-chat streaming if main chat
-    var gotStreamDone = false
-    if (sessionId.isNullOrBlank()) {
-      val subBody =
-        """{"after_stream_seq":0,"after_chat_event_seq":$baselineSeq,"capabilities":["chat_cancel","delta_stream","custom_reactions"]}"""
-      val streamed = StringBuilder()
+    val subscribeJob = launch(Dispatchers.IO) {
       try {
-        kotlinx.coroutines.withTimeoutOrNull(45_000L) {
-          gateway.subscribeNdjson("POST", "/chat/subscribe", subBody).collect { ev ->
-            val evName = ev["event"]?.jsonPrimitive?.contentOrNull ?: ev["event_name"]?.jsonPrimitive?.contentOrNull ?: ""
-            val evTs = ev["ts_ms"]?.jsonPrimitive?.longOrNull ?: sendStartMs
-            if (evTs < sendStartMs - 1_500L) return@collect
-            val payload = ev["payload"] as? JsonObject
-
-            when (evName) {
-              "agent.status" -> {
-                val actText = payload?.get("activity_text")?.jsonPrimitive?.contentOrNull
-                if (!actText.isNullOrBlank()) {
-                  onStatusText(MuseJsonParsers.stripIsolates(actText))
-                }
+        gatewayClient.subscribeNdjson("POST", "/chat/subscribe", subscribePayload).collect { event ->
+          lastEventAtMs = System.currentTimeMillis()
+          val type = event.str("type") ?: ""
+          when {
+            type == "delta.text" -> {
+              val d = event["delta"]?.let { runCatching { it.jsonObject }.getOrNull() }
+              val chunk = d?.str("text", "content") ?: event.str("text", "delta") ?: ""
+              if (chunk.isNotEmpty()) {
+                deltaText.append(chunk)
+                MuseJsonParsers.extractMediaFromMarkdown(deltaText.toString(), streamedAttachments)
+                onStreamingUpdate(deltaText.toString(), MuseJsonParsers.dedupeAttachments(streamedAttachments))
               }
-              "delta.text_append" -> {
-                val chunk =
-                  payload?.get("text")?.jsonPrimitive?.contentOrNull
-                    ?: payload?.get("delta")?.jsonPrimitive?.contentOrNull
-                    ?: ""
-                if (chunk.isNotEmpty()) {
-                  streamed.append(chunk)
-                  onDeltaText(MuseJsonParsers.stripIsolates(streamed.toString()))
+            }
+            type.contains("presentation", ignoreCase = true) ||
+              type.contains("artifact", ignoreCase = true) ||
+              type.contains("attachment", ignoreCase = true) ||
+              type.contains("image", ignoreCase = true) ||
+              type.contains("media", ignoreCase = true) -> {
+              sawToolOrPresentationActivity = true
+              MuseJsonParsers.extractMediaFromElement(event, streamedAttachments)
+              onStreamingUpdate(deltaText.toString(), MuseJsonParsers.dedupeAttachments(streamedAttachments))
+            }
+            type.contains("tool", ignoreCase = true) -> {
+              sawToolOrPresentationActivity = true
+              MuseJsonParsers.extractMediaFromElement(event, streamedAttachments)
+            }
+            type == "delta.message_done" || type == "message.done" || type == "message_done" -> {
+              MuseJsonParsers.extractMediaFromElement(event, streamedAttachments)
+              sawMessageDone = true
+              onStreamingUpdate(deltaText.toString(), MuseJsonParsers.dedupeAttachments(streamedAttachments))
+            }
+            type == "message.assistant" || type == "assistant.message" -> {
+              val msgObj = event["message"]?.let { runCatching { it.jsonObject }.getOrNull() } ?: event
+              val parsed = MuseJsonParsers.parseChatMessageObject(msgObj)
+              if (parsed != null) {
+                finalReplyFromEvent = parsed
+                streamedAttachments.addAll(parsed.attachments)
+                streamedQuickReplies.addAll(parsed.quickReplies)
+                if (parsed.text.isNotBlank() && deltaText.isEmpty()) {
+                  deltaText.append(parsed.text)
                 }
+                onStreamingUpdate(deltaText.toString().ifBlank { parsed.text }, MuseJsonParsers.dedupeAttachments(streamedAttachments))
               }
-              "delta.message_done", "message.assistant" -> {
-                gotStreamDone = true
-                error("stream_complete")
+              sawMessageDone = true
+            }
+            else -> {
+              // Capture any piggybacked attachments or quick replies on any unknown delta event
+              val beforeCount = streamedAttachments.size
+              MuseJsonParsers.extractMediaFromElement(event["presentation"] ?: event["presentations"] ?: event["attachments"] ?: event["artifacts"], streamedAttachments)
+              if (streamedAttachments.size > beforeCount) {
+                sawToolOrPresentationActivity = true
+                onStreamingUpdate(deltaText.toString(), MuseJsonParsers.dedupeAttachments(streamedAttachments))
               }
             }
           }
         }
+      } catch (_: CancellationException) {
       } catch (_: Throwable) {
-        // Normal exit when stream_complete or timeout
       }
     }
 
-    // Authoritative poll of /chat/history after `seenSeq` (catches side-chat replies & widgets)
-    var quietDeadline = Long.MAX_VALUE
-    while (System.currentTimeMillis() < deadlineMs) {
-      val (latestSeq, msgs) = fetchHistory(sessionId = sessionId, limit = 30)
-      val newAssistantMsgs =
-        msgs.filter { msg ->
-          !msg.isUser &&
-            msg.seq > seenSeq &&
-            msg.replyToMessageId.isNullOrBlank() &&
-            (sentMessageId == null || msg.id != sentMessageId) &&
-            seenIds.add(msg.id)
+    // Small delay so subscribe stream opens on VM before POST /chat/send
+    delay(250L)
+
+    val sendBody = buildString {
+      append("""{"session_id":${q(activeSessionId)},"text":${q(promptText)},"node_id":${q(authRepository.getOrCreateNodeId())}""")
+      if (uploadedMediaRefs.isNotEmpty()) {
+        append(""","attachments":[""")
+        uploadedMediaRefs.forEachIndexed { idx, ref ->
+          if (idx > 0) append(",")
+          append("""{"url":${q(ref)}}""")
         }
-      if (newAssistantMsgs.isNotEmpty()) {
-        collectedReplies.addAll(newAssistantMsgs)
-        seenSeq = maxOf(seenSeq, latestSeq)
-        // Wait briefly for follow-up presentation/media events
-        quietDeadline = System.currentTimeMillis() + 1_500L
-      } else if (collectedReplies.isNotEmpty() && System.currentTimeMillis() >= quietDeadline) {
-        break
-      } else if (gotStreamDone && collectedReplies.isNotEmpty()) {
-        break
+        append("]")
       }
-      delay(900L)
+      append("}")
+    }
+    val sendResp = gatewayClient.callJson("POST", "/chat/send", bodyJson = sendBody, timeoutMs = 45_000L)
+    if (sendResp is JsonObject) {
+      MuseJsonParsers.extractMediaFromElement(sendResp, streamedAttachments)
     }
 
-    return collectedReplies
+    // Wait for stream completion + generous trailing presentation window (critical for generated images!)
+    val maxDeadlineMs = System.currentTimeMillis() + 90_000L
+    val looksLikeImagePrompt = promptText.contains("image", true) ||
+      promptText.contains("draw", true) ||
+      promptText.contains("picture", true) ||
+      promptText.contains("photo", true) ||
+      promptText.contains("ছবি", true) ||
+      promptText.contains("ইমেজ", true)
+
+    var messageDoneAtMs: Long? = null
+    while (System.currentTimeMillis() < maxDeadlineMs) {
+      val now = System.currentTimeMillis()
+      if (sawMessageDone) {
+        if (messageDoneAtMs == null) messageDoneAtMs = now
+        val trailingWindow = if (looksLikeImagePrompt || sawToolOrPresentationActivity) 3_500L else 1_200L
+        if (now - lastEventAtMs >= trailingWindow && now - (messageDoneAtMs ?: now) >= trailingWindow) {
+          break
+        }
+      } else if ((deltaText.isNotEmpty() || streamedAttachments.isNotEmpty()) && now - lastEventAtMs >= 8_000L) {
+        break
+      }
+      delay(250L)
+    }
+
+    subscribeJob.cancel()
+
+    // Authoritative sync with /chat/history to capture persisted presentations / artifacts / share URL
+    val historyAfter = runCatching { fetchChatHistory(activeSessionId) }.getOrNull().orEmpty()
+    val latestAssistant = historyAfter.lastOrNull { it.role == ChatRole.ASSISTANT }
+
+    val mergedAttachments = MuseJsonParsers.dedupeAttachments(
+      buildList {
+        addAll(streamedAttachments)
+        finalReplyFromEvent?.attachments?.let { addAll(it) }
+        latestAssistant?.attachments?.let { addAll(it) }
+      }
+    )
+
+    val mergedText = deltaText.toString().trim()
+      .ifBlank { finalReplyFromEvent?.text.orEmpty() }
+      .ifBlank { latestAssistant?.text.orEmpty() }
+      .ifBlank {
+        if (mergedAttachments.isNotEmpty()) "Generated media attached below." else "(Empty response from Muse VM)"
+      }
+
+    MuseJsonParsers.extractMediaFromMarkdown(mergedText, streamedAttachments)
+    val finalMedia = MuseJsonParsers.dedupeAttachments(mergedAttachments + streamedAttachments)
+
+    val reply = ChatMessageItem(
+      id = latestAssistant?.id ?: finalReplyFromEvent?.id ?: UUID.randomUUID().toString(),
+      role = ChatRole.ASSISTANT,
+      text = mergedText,
+      timestampMs = latestAssistant?.timestampMs ?: System.currentTimeMillis(),
+      attachments = finalMedia,
+      quickReplies = (streamedQuickReplies + (finalReplyFromEvent?.quickReplies ?: emptyList()) + (latestAssistant?.quickReplies ?: emptyList())).distinct(),
+      shareUrl = latestAssistant?.shareUrl ?: finalReplyFromEvent?.shareUrl,
+      isStreaming = false,
+    )
+    SendMessageResult(activeSessionId, reply)
   }
 
-  suspend fun fetchFeed(): List<FeedUnitItem> {
-    connectAndRegister()
-    val tz = java.net.URLEncoder.encode(TimeZone.getDefault().id.ifBlank { "UTC" }, "UTF-8")
-    val res = gateway.callJson("GET", "/api/feed?timezone=$tz")
-    return MuseJsonParsers.parseFeed(res)
+  suspend fun deleteMessageWithRetry(sessionId: String, messageId: String) {
+    // Exact retry backoff from Part 3 §4: [250, 500, 1000, 2000, 2000, 2000, 2000]
+    val backoffs = listOf(250L, 500L, 1000L, 2000L, 2000L, 2000L, 2000L)
+    val payload = """{"session_id":${q(sessionId)},"message_id":${q(messageId)}}"""
+    var lastErr: Throwable? = null
+    for (i in 0..backoffs.size) {
+      try {
+        gatewayClient.callJson("POST", "/chat/delete", bodyJson = payload)
+        return
+      } catch (t: Throwable) {
+        lastErr = t
+        if (i < backoffs.size) delay(backoffs[i])
+      }
+    }
+    throw lastErr ?: IOException("Failed deleting message")
   }
+
+  suspend fun reportContent(shortcode: String, reason: String) {
+    val url = "https://muse.ai/api/hatch/report-content?shortcode=${URLEncoder.encode(shortcode, "UTF-8")}"
+    postMuseHttpJson(url.removePrefix("https://muse.ai"), """{"shortcode":${q(shortcode)},"reason":${q(reason)}}""")
+  }
+
+  private suspend fun uploadPhotoToVmOrMuse(photo: PendingPhotoAttachment): String? =
+    withContext(Dispatchers.IO) {
+      val bytes = runCatching {
+        appContext.contentResolver.openInputStream(photo.uri)?.use { it.readBytes() }
+      }.getOrNull() ?: return@withContext null
+
+      // Try /files/upload or /api/upload on muse.ai first
+      val multipart = MultipartBody.Builder()
+        .setType(MultipartBody.FORM)
+        .addFormDataPart(
+          "file",
+          photo.displayName,
+          bytes.toRequestBody(photo.mimeType.toMediaType()),
+        )
+        .build()
+
+      val httpReq = Request.Builder()
+        .url("https://muse.ai/api/upload")
+        .post(multipart)
+        .build()
+
+      val uploadedUrl = runCatching {
+        authRepository.httpClient.newCall(httpReq).execute().use { resp ->
+          val raw = resp.body?.string().orEmpty()
+          if (!resp.isSuccessful || raw.isBlank()) return@use null
+          val obj = authRepository.jsonCodec.parseToJsonElement(raw).jsonObject
+          obj.str("url", "file_url", "path")
+        }
+      }.getOrNull()
+      if (!uploadedUrl.isNullOrBlank()) return@withContext uploadedUrl
+
+      // Fallback: write directly to Confidential VM filesystem via /fs/write
+      val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+      val vmPath = "/tmp/muse_upload_${System.currentTimeMillis()}_${photo.displayName.replace(" ", "_")}"
+      val vmUploaded = runCatching {
+        val resp = gatewayClient.callJson(
+          "POST",
+          "/fs/write",
+          bodyJson = """{"path":${q(vmPath)},"content_base64":${q(b64)},"mime_type":${q(photo.mimeType)}}""",
+        )
+        (resp as? JsonObject)?.str("path", "url") ?: vmPath
+      }.getOrNull()
+      if (!vmUploaded.isNullOrBlank()) return@withContext vmUploaded
+
+      // Last resort inline data URI
+      "data:${photo.mimeType};base64,$b64"
+    }
+
+  // ==================== 2. CONFIDENTIAL VM FILESYSTEM (`FsList`, `FsRead`, `FsDelete`) ====================
+
+  suspend fun listVmFiles(directoryPath: String = "."): List<VmFileEntry> {
+    val enc = URLEncoder.encode(directoryPath, "UTF-8")
+    val el = try {
+      gatewayClient.callJson("GET", "/fs/list?path=$enc")
+    } catch (_: Throwable) {
+      gatewayClient.callJson("POST", "/fs/list", bodyJson = """{"path":${q(directoryPath)}}""")
+    }
+    return MuseJsonParsers.parseVmFiles(el)
+  }
+
+  suspend fun readVmFileText(path: String): String {
+    val enc = URLEncoder.encode(path, "UTF-8")
+    val (bytes, _) = gatewayClient.callBytes("GET", "/fs/read?path=$enc")
+    return bytes.toString(Charsets.UTF_8)
+  }
+
+  suspend fun deleteVmFile(path: String) {
+    val payload = """{"path":${q(path)}}"""
+    try {
+      gatewayClient.callJson("POST", "/fs/delete", bodyJson = payload)
+    } catch (_: Throwable) {
+      gatewayClient.callJson("DELETE", "/fs/delete?path=${URLEncoder.encode(path, "UTF-8")}")
+    }
+  }
+
+  // ==================== 3. FEED, IDEAS, GOALS, SPACES ====================
+
+  suspend fun fetchFeed(): List<FeedUnitItem> =
+    MuseJsonParsers.parseFeed(getFirstAvailableJson("/feed", "/api/hatch/feed", "/api/feed"))
 
   suspend fun reactToFeedUnit(unitId: String, reaction: String) {
-    connectAndRegister()
-    val uid = java.net.URLEncoder.encode(unitId, "UTF-8")
-    gateway.callJson(
-      "POST",
-      "/api/feed/units/$uid/reaction",
-      """{"reaction":${q(reaction)}}""",
-    )
+    val payload = """{"unit_id":${q(unitId)},"reaction":${q(reaction)}}"""
+    runCatching { gatewayClient.callJson("POST", "/feed/react", bodyJson = payload) }
+      .onFailure { postMuseHttpJson("/api/hatch/feed/react", payload) }
   }
 
   suspend fun regenerateFeed() {
-    connectAndRegister()
-    gateway.callJson("POST", "/api/feed/regenerate", "{}")
+    runCatching { gatewayClient.callJson("POST", "/feed/regenerate", bodyJson = "{}") }
+      .onFailure { postMuseHttpJson("/api/hatch/feed/regenerate", "{}") }
   }
 
-  suspend fun fetchIdeas(): List<IdeaCardItem> {
-    connectAndRegister()
-    val res = gateway.callJson("GET", "/api/idea-cards")
-    return MuseJsonParsers.parseIdeas(res)
-  }
+  suspend fun fetchIdeas(): List<IdeaCardItem> =
+    MuseJsonParsers.parseIdeas(getFirstAvailableJson("/ideas", "/api/hatch/ideas", "/api/ideas"))
 
-  suspend fun executeIdea(ideaCardId: String) {
-    connectAndRegister()
-    val enc = java.net.URLEncoder.encode(ideaCardId, "UTF-8")
-    gateway.callJson(
-      "POST",
-      "/api/idea-cards/$enc/execute",
-      """{"ideaCardId":${q(ideaCardId)},"mode":"full"}""",
-    )
-  }
+  suspend fun fetchGoals(): List<GoalItem> =
+    MuseJsonParsers.parseGoals(getFirstAvailableJson("/goals", "/api/hatch/goals", "/api/goals"))
 
-  suspend fun fetchGoals(): List<GoalItem> {
-    connectAndRegister()
-    val res = gateway.callJson("GET", "/goals")
-    return MuseJsonParsers.parseGoals(res)
+  suspend fun createGoal(title: String, description: String, cadence: String): GoalItem? {
+    val payload = """{"title":${q(title)},"description":${q(description)},"cadence":${q(cadence)}}"""
+    val el = try {
+      gatewayClient.callJson("POST", "/goals", bodyJson = payload)
+    } catch (_: Throwable) {
+      postMuseHttpJson("/api/hatch/goals", payload)
+    }
+    return MuseJsonParsers.parseGoals(el ?: JsonObject(emptyMap())).firstOrNull()
   }
 
   suspend fun deleteGoal(goalId: String) {
-    connectAndRegister()
-    val enc = java.net.URLEncoder.encode(goalId, "UTF-8")
-    gateway.callJson("DELETE", "/goals/$enc")
+    runCatching { gatewayClient.callJson("DELETE", "/goals/${URLEncoder.encode(goalId, "UTF-8")}") }
+      .onFailure { postMuseHttpJson("/api/hatch/goals/delete", """{"goal_id":${q(goalId)}}""") }
   }
 
-  suspend fun fetchSpaces(): List<SpaceItem> {
-    connectAndRegister()
-    val res = gateway.callJson("GET", "/spaces/v2")
-    return MuseJsonParsers.parseSpaces(res)
+  suspend fun fetchSpaces(): List<SpaceItem> = coroutineScope {
+    val vmSpaces = async { runCatching { gatewayClient.callJson("GET", "/spaces") }.getOrNull() }
+    val httpSpaces = async { runCatching { fetchMuseHttpJson("/api/peers/") }.getOrNull() }
+    val merged = mutableListOf<SpaceItem>()
+    vmSpaces.await()?.let { merged.addAll(MuseJsonParsers.parseSpaces(it)) }
+    httpSpaces.await()?.let { merged.addAll(MuseJsonParsers.parseSpaces(it)) }
+    merged.distinctBy { it.id }
   }
 
-  suspend fun fetchTasksActivityAndApprovals(): Triple<List<ScheduledTaskItem>, List<ActivityEntryItem>, List<ApprovalItem>> =
-    coroutineScope {
-      connectAndRegister()
-      val tasksDef = async { runCatching { MuseJsonParsers.parseTasks(gateway.callJson("GET", "/tasks")) }.getOrDefault(emptyList()) }
-      val actDef = async { runCatching { MuseJsonParsers.parseActivities(gateway.callJson("GET", "/activity")) }.getOrDefault(emptyList()) }
-      val appDef = async {
-        runCatching {
-          MuseJsonParsers.parseApprovals(
-            gateway.callJson("GET", "/approvals", service = com.example.network.hatch.WireCodec.SERVICE_SENTINEL)
-          )
-        }.getOrDefault(emptyList())
+  suspend fun fetchPeerSpaceById(spaceId: String): SpaceItem? {
+    val el = fetchMuseHttpJson("/api/peer-spaces/by-id/${URLEncoder.encode(spaceId, "UTF-8")}") ?: return null
+    return MuseJsonParsers.parseSpaces(el).firstOrNull()
+  }
+
+  suspend fun createSpace(title: String, description: String) {
+    val payload = """{"title":${q(title)},"description":${q(description)}}"""
+    try {
+      gatewayClient.callJson("POST", "/spaces", bodyJson = payload)
+    } catch (_: Throwable) {
+      postMuseHttpJson("/api/peers/", payload)
+    }
+  }
+
+  suspend fun fetchSharedSpaceFrameUrl(spaceId: String): String? {
+    val el = fetchMuseHttpJson("/api/hatch/cloudflare-shared-space-frame-url?space_id=${URLEncoder.encode(spaceId, "UTF-8")}")
+    return (el as? JsonObject)?.str("url", "frame_url")
+  }
+
+  // ==================== 4. TASKS, ACTIVITY, APPROVALS ====================
+
+  suspend fun fetchTasks(): List<ScheduledTaskItem> =
+    MuseJsonParsers.parseTasks(getFirstAvailableJson("/tasks", "/schedules", "/api/hatch/tasks"))
+
+  suspend fun fetchActivity(): List<ActivityEntryItem> =
+    MuseJsonParsers.parseActivity(getFirstAvailableJson("/activity", "/tasks/activity", "/api/hatch/activity"))
+
+  suspend fun fetchApprovals(): List<ApprovalItem> =
+    MuseJsonParsers.parseApprovals(getFirstAvailableJson("/approvals", "/api/hatch/approvals"))
+
+  suspend fun respondToApproval(approvalId: String, approve: Boolean) {
+    val action = if (approve) "approve" else "deny"
+    val path = "/approvals/${URLEncoder.encode(approvalId, "UTF-8")}/$action"
+    val body = """{"approval_id":${q(approvalId)},"approved":$approve}"""
+    try {
+      gatewayClient.callJson("POST", path, bodyJson = body)
+    } catch (_: Throwable) {
+      postMuseHttpJson("/api/hatch/approvals/$action", body)
+    }
+  }
+
+  suspend fun toggleTaskAction(taskId: String, action: String) {
+    val enc = URLEncoder.encode(taskId, "UTF-8")
+    try {
+      gatewayClient.callJson("POST", "/tasks/$enc/$action", bodyJson = """{"task_id":${q(taskId)}}""")
+    } catch (_: Throwable) {
+      postMuseHttpJson("/api/hatch/tasks/$action", """{"task_id":${q(taskId)}}""")
+    }
+  }
+
+  // ==================== 5. CHANNELS, CONNECTORS, ACCOUNT, INVITES, USAGE ====================
+
+  suspend fun fetchConnectors(): List<ConnectorItem> =
+    MuseJsonParsers.parseConnectors(getFirstAvailableJson("/connectors", "/skills", "/api/hatch/connectors"))
+
+  suspend fun fetchChannels(): List<ChannelStatusItem> =
+    MuseJsonParsers.parseChannels(getFirstAvailableJson("/channels", "/api/hatch/channels"))
+
+  suspend fun fetchAccountOverview(): MuseAccountOverview {
+    val el = getFirstAvailableJson("/account", "/me", "/api/account", "/api/hatch/account")
+    return MuseJsonParsers.parseAccountOverview(el)
+  }
+
+  suspend fun fetchInviteInfo(): InviteInfo {
+    val el = fetchMuseHttpJson("/api/hatch/feature-invites/mine") ?: JsonObject(emptyMap())
+    return MuseJsonParsers.parseInviteInfo(el)
+  }
+
+  suspend fun redeemInviteToken(code: String): InviteInfo {
+    val payload = """{"code":${q(code.trim())},"token":${q(code.trim())}}"""
+    val el = postMuseHttpJson("/api/hatch/feature-invites/redeem", payload)
+      ?: postMuseHttpJson("/api/hatch/token/redeem", payload)
+      ?: JsonObject(emptyMap())
+    return MuseJsonParsers.parseInviteInfo(el)
+  }
+
+  suspend fun fetchTokenUsage(): TokenUsageInfo {
+    val el = getFirstAvailableJson("/usage", "/models", "/api/hatch/usage")
+    return MuseJsonParsers.parseTokenUsage(el)
+  }
+
+  suspend fun setStatefulSharing(enabled: Boolean) {
+    authRepository.sessionStore.saveStatefulSharing(enabled)
+    postMuseHttpJson("/api/hatch/stateful-sharing", """{"enabled":$enabled}""")
+  }
+
+  // ==================== HTTP / RPC HELPERS ====================
+
+  private suspend fun getFirstAvailableJson(vararg paths: String): JsonElement {
+    var lastError: Throwable? = null
+    for (p in paths) {
+      if (p.startsWith("/api/")) {
+        try {
+          val el = fetchMuseHttpJson(p)
+          if (el != null) return el
+        } catch (t: Throwable) {
+          lastError = t
+        }
+      } else {
+        try {
+          return gatewayClient.callJson("GET", p, timeoutMs = 18_000L)
+        } catch (t: Throwable) {
+          lastError = t
+        }
       }
-      Triple(tasksDef.await(), actDef.await(), appDef.await())
     }
-
-  suspend fun toggleTaskEnabled(jobId: String, currentlyEnabled: Boolean) {
-    connectAndRegister()
-    val enc = java.net.URLEncoder.encode(jobId, "UTF-8")
-    val path = if (currentlyEnabled) "/api/tasks/$enc/pause" else "/api/tasks/$enc/resume"
-    gateway.callJson("POST", path, emptyBody = true)
+    throw lastError ?: IOException("Endpoint unavailable: ${paths.joinToString()}")
   }
 
-  suspend fun runTaskNow(jobId: String) {
-    connectAndRegister()
-    val enc = java.net.URLEncoder.encode(jobId, "UTF-8")
-    gateway.callJson("POST", "/tasks/$enc/run", """{"job_id":${q(jobId)}}""", timeoutMs = 60_000L)
-  }
-
-  suspend fun fetchAccountOverview(): MuseAccountOverview =
-    coroutineScope {
-      val vmId = connectAndRegister()
-      val identityDef = async { runCatching { gateway.callJson("GET", "/identity") }.getOrNull() }
-      val modelDef = async { runCatching { gateway.callJson("GET", "/model") }.getOrNull() }
-      val walletDef = async { runCatching { gateway.callJson("GET", "/wallet") }.getOrNull() }
-      val healthDef = async { runCatching { gateway.callJson("GET", "/healthz") }.getOrNull() }
-      val channelsDef = async { runCatching { gateway.callJson("GET", "/channels/status") }.getOrNull() }
-      val connectorsDef = async { runCatching { gateway.callJson("GET", "/connectors") }.getOrNull() }
-      val inviteDef = async { runCatching { fetchInviteInfo() }.getOrNull() }
-      val usageDef = async { runCatching { fetchTokenUsage() }.getOrNull() }
-
-      val idObj = identityDef.await() as? JsonObject
-      val modelObj = modelDef.await() as? JsonObject
-      val walletObj = walletDef.await() as? JsonObject
-      val healthObj = healthDef.await() as? JsonObject
-      val inviteObj = inviteDef.await()
-      val usageObj = usageDef.await()
-
-      val agentName =
-        idObj?.strAny("agent_name", "muse_name", "assistant_name", "display_name")
-          ?: "Max"
-      val userDisplayName =
-        idObj?.strAny("user_name", "full_name", "name") ?: ""
-      val userHandle =
-        idObj?.strAny("muse_id", "handle", "email") ?: ""
-
-      val modelName =
-        modelObj?.strAny("model", "active_model", "name", "display_name") ?: ""
-      val healthStatus =
-        healthObj?.strAny("all_healthy", "status") ?: "CONNECTED"
-      val planName =
-        walletObj?.strAny("plan_name", "tier", "plan") ?: (usageObj?.subscriptionType ?: "")
-      val credits =
-        usageObj?.topupRowValueLabel?.takeIf { it.isNotBlank() }
-          ?: walletObj?.strAny("balance_display", "credits", "remaining_credits", "weekly_usage")
-          ?: ""
-
-      val avatarUrl =
-        idObj?.strAny("avatar_url", "image_url", "profile_picture_url", "icon_url") ?: ""
-
-      MuseAccountOverview(
-        agentName = MuseJsonParsers.stripIsolates(agentName),
-        userDisplayName = MuseJsonParsers.stripIsolates(userDisplayName),
-        userHandle = userHandle,
-        activeModel = modelName,
-        vmId = vmId,
-        vmHealth = healthStatus,
-        planName = planName,
-        creditsDisplay = credits,
-        avatarUrl = avatarUrl,
-        channels = channelsDef.await()?.let(MuseJsonParsers::parseChannels).orEmpty(),
-        connectors = connectorsDef.await()?.let(MuseJsonParsers::parseConnectors).orEmpty(),
-        inviteInfo = inviteObj,
-        tokenUsage = usageObj,
-        rawIdentityJson = idObj?.toString().orEmpty(),
-        rawWalletJson = walletObj?.toString().orEmpty(),
-        rawHealthJson = healthObj?.toString().orEmpty(),
-      )
+  private suspend fun fetchMuseHttpJson(path: String): JsonElement? =
+    withContext(Dispatchers.IO) {
+      val url = if (path.startsWith("http")) path else "https://muse.ai$path"
+      val builder = Request.Builder().url(url).get().header("Accept", "application/json")
+      authRepository.currentBearerToken()?.takeIf { it.isNotBlank() }?.let {
+        builder.header("Authorization", "Bearer $it")
+      }
+      authRepository.httpClient.newCall(builder.build()).execute().use { resp ->
+        val raw = resp.body?.string().orEmpty()
+        if (!resp.isSuccessful || raw.isBlank()) {
+          if (resp.code == 404) return@use null
+          throw HatchGatewayException(resp.code, "HTTP ${resp.code} on $path: ${raw.take(200)}")
+        }
+        authRepository.jsonCodec.parseToJsonElement(raw)
+      }
     }
 
-  suspend fun fetchInviteInfo(): InviteInfo = withContext(Dispatchers.IO) {
-    val req =
-      Request.Builder()
-        .url("https://muse.ai/api/hatch/invite")
-        .get()
+  private suspend fun postMuseHttpJson(path: String, bodyJson: String): JsonElement? =
+    withContext(Dispatchers.IO) {
+      val url = if (path.startsWith("http")) path else "https://muse.ai$path"
+      val builder = Request.Builder()
+        .url(url)
+        .post(bodyJson.toRequestBody(jsonMediaType))
         .header("Accept", "application/json")
-        .header("Referer", "https://muse.ai/")
-        .build()
-    try {
-      authRepository.httpClient.newCall(req).execute().use { resp ->
-        val raw = resp.body?.string().orEmpty()
-        if (!resp.isSuccessful || raw.isBlank()) return@use InviteInfo()
-        val obj = json.parseToJsonElement(raw).jsonObject
-        InviteInfo(
-          inviteState = obj.strAny("invite_state", "state") ?: "ELIGIBLE",
-          showGift = obj.bool("show_gift") ?: true,
-          title = obj.strAny("title") ?: "Invite friends and get additional usage",
-          subtitle = obj.strAny("subtitle") ?: "Invite a friend and you'll both get 1 billion Muse tokens when they redeem your code in Settings within 48 hours of joining.",
-          hasRedeemedInviteCode = obj.bool("has_redeemed_invite_code") ?: false,
-        )
-      }
-    } catch (_: Throwable) {
-      InviteInfo()
-    }
-  }
-
-  suspend fun redeemInviteCode(code: String): RedeemCodeResult = withContext(Dispatchers.IO) {
-    val clean = code.trim().uppercase()
-    val payload = """{"code":${q(clean)},"supportsRedemptionStatus":true}"""
-    val req =
-      Request.Builder()
-        .url("https://muse.ai/api/hatch/invite-code/redeem")
-        .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
         .header("Content-Type", "application/json")
-        .header("Origin", "https://muse.ai")
-        .header("Referer", "https://muse.ai/settings")
-        .build()
-    try {
-      authRepository.httpClient.newCall(req).execute().use { resp ->
+      authRepository.currentBearerToken()?.takeIf { it.isNotBlank() }?.let {
+        builder.header("Authorization", "Bearer $it")
+      }
+      authRepository.httpClient.newCall(builder.build()).execute().use { resp ->
         val raw = resp.body?.string().orEmpty()
-        val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-        val success = resp.isSuccessful && (obj?.bool("success") != false)
-        val redStatus = obj?.strAny("redemptionStatus", "status")
-        val waitStatus = obj?.strAny("waitlistStatus")
-        val err = if (!success) (obj?.strAny("error", "message") ?: "HTTP ${resp.code}: $raw") else null
-        RedeemCodeResult(
-          success = success,
-          redemptionStatus = redStatus,
-          waitlistStatus = waitStatus,
-          errorMessage = err,
-        )
+        if (!resp.isSuccessful) {
+          if (resp.code == 404) return@use null
+          throw HatchGatewayException(resp.code, "HTTP ${resp.code} on $path: ${raw.take(200)}")
+        }
+        if (raw.isBlank()) JsonObject(emptyMap()) else authRepository.jsonCodec.parseToJsonElement(raw)
       }
-    } catch (e: Throwable) {
-      RedeemCodeResult(success = false, errorMessage = e.message ?: e.toString())
     }
-  }
-
-  suspend fun fetchTokenUsage(): TokenUsageInfo? = withContext(Dispatchers.IO) {
-    val req =
-      Request.Builder()
-        .url("https://muse.ai")
-        .post("""[{"includeAgreement":true}]""".toRequestBody("text/plain;charset=UTF-8".toMediaType()))
-        .header("Content-Type", "text/plain;charset=UTF-8")
-        .header("next-action", "406cd44441421b58cea8309747129141947de9f499")
-        .header("Referer", "https://muse.ai/settings")
-        .build()
-    try {
-      authRepository.httpClient.newCall(req).execute().use { resp ->
-        val raw = resp.body?.string().orEmpty()
-        if (!resp.isSuccessful || raw.isBlank()) return@use null
-
-        val subType = Regex(""""subscriptionType"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: "FREE"
-        val tier = Regex(""""tierId"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: "hatch_free"
-        val pct = Regex(""""percentUsed"\s*:\s*([0-9]+)""").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val subTitle = Regex(""""statusSubtitle"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: ""
-        val topBalance = Regex(""""topupBalance"\s*:\s*([0-9]+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-        val topTotal = Regex(""""topupTotal"\s*:\s*([0-9]+)""").find(raw)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-        val topRowLabel = Regex(""""topupRowLabel"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: ""
-        val topRowValue = Regex(""""topupRowValueLabel"\s*:\s*"([^"]+)"""").find(raw)?.groupValues?.get(1) ?: ""
-
-        TokenUsageInfo(
-          subscriptionType = subType,
-          tierId = tier,
-          percentUsed = pct,
-          statusSubtitle = subTitle,
-          topupBalance = topBalance,
-          topupTotal = topTotal,
-          topupRowLabel = topRowLabel,
-          topupRowValueLabel = topRowValue,
-        )
-      }
-    } catch (_: Throwable) {
-      null
-    }
-  }
-
-  suspend fun loadThreadRsc(threadId: String): String? = withContext(Dispatchers.IO) {
-    val req =
-      Request.Builder()
-        .url("https://muse.ai/thread/${java.net.URLEncoder.encode(threadId, "UTF-8")}")
-        .get()
-        .header("rsc", "1")
-        .header("Accept", "text/x-component")
-        .header("Referer", "https://muse.ai/")
-        .build()
-    try {
-      authRepository.httpClient.newCall(req).execute().use { resp ->
-        resp.body?.string()
-      }
-    } catch (_: Throwable) {
-      null
-    }
-  }
-
-  private fun JsonObject.bool(vararg keys: String): Boolean? {
-    for (k in keys) {
-      val v = this[k]?.let { runCatching { it.jsonPrimitive.booleanOrNull }.getOrNull() }
-      if (v != null) return v
-    }
-    return null
-  }
-
-  private fun JsonObject.strAny(vararg keys: String): String? {
-    for (k in keys) {
-      val v = this[k]?.let { runCatching { it.jsonPrimitive.contentOrNull }.getOrNull() }
-      if (!v.isNullOrBlank()) return v
-    }
-    return null
-  }
 
   private fun q(value: String): String =
     buildString {

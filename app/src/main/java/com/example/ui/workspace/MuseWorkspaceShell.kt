@@ -1,628 +1,350 @@
 package com.example.ui.workspace
 
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CardGiftcard
-import androidx.compose.material.icons.rounded.ChatBubble
-import androidx.compose.material.icons.rounded.CheckBox
-import androidx.compose.material.icons.rounded.Create
-import androidx.compose.material.icons.rounded.DragHandle
+import androidx.compose.material.icons.rounded.AddComment
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Http
-import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Newspaper
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.ui.draw.clip
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PermanentNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.network.StoredCookie
-import com.example.network.workspace.ChatSessionSummary
-import com.example.network.workspace.MuseNavTab
-import com.example.network.workspace.VmConnectionPhase
-import com.example.ui.AuthUiState
-import com.example.ui.screens.DashboardScreen
-import com.example.ui.theme.LocalMuseExtendedColors
+import com.example.network.hatch.HatchGatewayConnectionState
+import com.example.network.workspace.ChatRole
+import com.example.network.workspace.WorkspaceTab
+import com.example.ui.auth.AuthUiState
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MuseWorkspaceShell(
   authState: AuthUiState,
-  workspaceState: MuseWorkspaceUiState,
+  workspaceViewModel: MuseWorkspaceViewModel,
   cookies: List<StoredCookie>,
   showInspectorShortcut: Boolean,
-  workspaceViewModel: MuseWorkspaceViewModel,
   onRefreshPostLogin: () -> Unit,
   onSignOut: () -> Unit,
   onOpenInspector: () -> Unit,
-  onDismissAuthError: () -> Unit,
 ) {
-  val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-  val scope = rememberCoroutineScope()
-  val context = LocalContext.current
-  val extended = LocalMuseExtendedColors.current
+  val uiState by workspaceViewModel.uiState.collectAsStateWithLifecycle()
+  val voiceState by workspaceViewModel.voiceConnectionState.collectAsStateWithLifecycle()
+  val voiceTranscript by workspaceViewModel.voiceTranscript.collectAsStateWithLifecycle()
+  val voiceMicLevel by workspaceViewModel.voiceMicLevel.collectAsStateWithLifecycle()
+  val voiceMuted by workspaceViewModel.voiceIsMuted.collectAsStateWithLifecycle()
 
-  var showNewChatDialog by rememberSaveable { mutableStateOf(false) }
-  var newChatTitle by rememberSaveable { mutableStateOf("") }
-  var renameTarget by rememberSaveable { mutableStateOf<String?>(null) }
-  var renameTitle by rememberSaveable { mutableStateOf("") }
+  val drawerState = rememberDrawerState(DrawerValue.Closed)
+  val scope = rememberCoroutineScope()
 
   LaunchedEffect(Unit) {
-    if (workspaceState.vmPhase == VmConnectionPhase.DISCONNECTED) {
-      workspaceViewModel.connectWorkspace()
-    }
+    workspaceViewModel.onWorkspaceEntered()
   }
 
-  LaunchedEffect(workspaceState.snackMessage) {
-    val msg = workspaceState.snackMessage
-    if (!msg.isNullOrBlank()) {
-      Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-      workspaceViewModel.clearSnackMessage()
-    }
-  }
-
-  if (drawerState.isOpen) {
-    BackHandler {
+  // Back navigation rules: close open drawer, or return from secondary tab to MAIN_CHAT
+  BackHandler(enabled = drawerState.isOpen || uiState.selectedTab != WorkspaceTab.MAIN_CHAT) {
+    if (drawerState.isOpen) {
       scope.launch { drawerState.close() }
-    }
-  } else if (workspaceState.activeTab != MuseNavTab.CHAT) {
-    BackHandler {
-      workspaceViewModel.selectTab(MuseNavTab.CHAT)
+    } else {
+      workspaceViewModel.selectTab(WorkspaceTab.MAIN_CHAT)
     }
   }
 
-  if (showNewChatDialog) {
-    AlertDialog(
-      onDismissRequest = { showNewChatDialog = false },
-      title = { Text("Create new chat") },
-      text = {
-        OutlinedTextField(
-          value = newChatTitle,
-          onValueChange = { newChatTitle = it },
-          label = { Text("Title (optional)") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth().testTag("new_chat_title_input"),
-        )
-      },
-      confirmButton = {
-        TextButton(
-          onClick = {
-            val title = newChatTitle
-            newChatTitle = ""
-            showNewChatDialog = false
-            workspaceViewModel.createNewChat(title)
-            scope.launch { drawerState.close() }
-          },
-          modifier = Modifier.testTag("confirm_new_chat_button"),
-        ) {
-          Text("Create")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { showNewChatDialog = false }) {
-          Text("Cancel")
-        }
-      },
+  val drawerContentBlock: @Composable () -> Unit = {
+    MuseDrawerContent(
+      uiState = uiState,
+      showInspectorItem = showInspectorShortcut,
+      onSelectTab = workspaceViewModel::selectTab,
+      onSelectSession = workspaceViewModel::selectSession,
+      onNewChat = workspaceViewModel::startNewChat,
+      onSearchQueryChange = workspaceViewModel::onSearchQueryChanged,
+      onSessionViewChange = { mode -> workspaceViewModel.refreshSessions(mode) },
+      onLoadMoreSessions = workspaceViewModel::loadMoreSessions,
+      onRefreshSessions = { workspaceViewModel.refreshSessions() },
+      onRenameSession = workspaceViewModel::renameSession,
+      onTogglePinSession = workspaceViewModel::togglePinSession,
+      onToggleArchiveSession = workspaceViewModel::toggleArchiveSession,
+      onDeleteSession = workspaceViewModel::deleteSession,
+      onOpenInspector = onOpenInspector,
+      onCloseDrawer = { scope.launch { drawerState.close() } },
     )
   }
 
-  if (renameTarget != null) {
-    AlertDialog(
-      onDismissRequest = { renameTarget = null },
-      title = { Text("Rename chat") },
-      text = {
-        OutlinedTextField(
-          value = renameTitle,
-          onValueChange = { renameTitle = it },
-          label = { Text("Chat title") },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
-      },
-      confirmButton = {
-        TextButton(
-          onClick = {
-            val sid = renameTarget
-            val title = renameTitle
-            renameTarget = null
-            if (sid != null) {
-              workspaceViewModel.renameChat(sid, title)
-            }
-          }
-        ) {
-          Text("Save")
-        }
-      },
-      dismissButton = {
-        TextButton(onClick = { renameTarget = null }) {
-          Text("Cancel")
-        }
-      },
-    )
-  }
+  BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val usePermanentDrawer = maxWidth >= 980.dp
 
-  val statusDotColor =
-    when (workspaceState.vmPhase) {
-      VmConnectionPhase.CONNECTED -> extended.httpSuccess
-      VmConnectionPhase.CONNECTING, VmConnectionPhase.WAKING -> MaterialTheme.colorScheme.primary
-      VmConnectionPhase.GEO_GATED -> extended.httpRedirect
-      VmConnectionPhase.DISCONNECTED, VmConnectionPhase.ERROR -> extended.httpError
-    }
-
-  ModalNavigationDrawer(
-    drawerState = drawerState,
-    drawerContent = {
-      MuseDrawerContent(
-        uiState = workspaceState,
-        showInspectorShortcut = showInspectorShortcut,
-        onSelectMainChat = {
-          workspaceViewModel.selectMainChat()
-          scope.launch { drawerState.close() }
-        },
-        onSelectTab = { tab ->
-          workspaceViewModel.selectTab(tab)
-          scope.launch { drawerState.close() }
-        },
-        onSelectChat = { chat ->
-          workspaceViewModel.selectChatSession(chat)
-          scope.launch { drawerState.close() }
-        },
-        onNewChatClick = {
-          newChatTitle = ""
-          showNewChatDialog = true
-        },
-        onRenameChatClick = { chat: ChatSessionSummary ->
-          renameTarget = chat.sessionId
-          renameTitle = chat.title
-        },
-        onTogglePinChat = workspaceViewModel::togglePinChat,
-        onDeleteChat = { chat -> workspaceViewModel.deleteChat(chat.sessionId) },
-        onSearchQueryChanged = workspaceViewModel::onSearchQueryChanged,
-        onRefreshChats = workspaceViewModel::refreshSessions,
-        onReconnectVm = { workspaceViewModel.connectWorkspace(forceReconnect = true) },
-        onOpenInspector = {
-          scope.launch { drawerState.close() }
-          onOpenInspector()
-        },
-      )
-    },
-  ) {
-    Scaffold(
-      topBar = {
-        Surface(
-          color = MaterialTheme.colorScheme.surface,
-          tonalElevation = 1.dp,
-          modifier = Modifier.fillMaxWidth(),
-        ) {
-          if (workspaceState.activeTab == MuseNavTab.CHAT) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-              // Row 1: Chat title and refresh icon
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.CheckBox,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp),
-                  )
-                  Text(
-                    text =
-                      if (workspaceState.activeSessionId == null) {
-                        "Chat — ${workspaceState.overview.agentName.ifBlank { "Muse" }}"
-                      } else {
-                        workspaceState.activeSessionTitle
-                      },
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
+    val mainScaffold: @Composable () -> Unit = {
+      Scaffold(
+        topBar = {
+          TopAppBar(
+            colors = TopAppBarDefaults.topAppBarColors(
+              containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            ),
+            navigationIcon = {
+              if (!usePermanentDrawer) {
                 IconButton(
-                  onClick = { workspaceViewModel.refreshSessions() },
-                  modifier = Modifier.size(36.dp),
+                  onClick = { scope.launch { drawerState.open() } },
+                  modifier = Modifier.testTag("open_drawer_button"),
                 ) {
-                  Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh chat",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp),
-                  )
+                  Icon(Icons.Rounded.Menu, contentDescription = stringResource(R.string.cd_open_drawer))
                 }
               }
-
-              // Row 2: Official floating avatar bar
-              Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-              ) {
-                // Left: Hamburger menu
-                Surface(
-                  shape = CircleShape,
-                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                  shadowElevation = 1.dp,
-                  modifier = Modifier.size(48.dp),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    IconButton(
-                      onClick = { scope.launch { drawerState.open() } },
-                      modifier = Modifier.testTag("open_drawer_button"),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Open sidebar",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                      )
-                    }
-                    Surface(
-                      shape = CircleShape,
-                      color = statusDotColor,
-                      modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(8.dp),
-                    ) {}
-                  }
-                }
-
-                // Center: Mascot plush avatar with name pill
-                Column(
-                  horizontalAlignment = Alignment.CenterHorizontally,
-                  modifier =
-                    Modifier.clickable { workspaceViewModel.selectTab(MuseNavTab.SETTINGS) },
-                ) {
-                  Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                    modifier = Modifier.size(52.dp),
-                  ) {
-                    val avatarUrl = workspaceState.overview.avatarUrl
-                    if (avatarUrl.isNotBlank()) {
-                      coil.compose.SubcomposeAsyncImage(
-                        model = coil.request.ImageRequest.Builder(LocalContext.current).data(avatarUrl).crossfade(true).build(),
-                        contentDescription = "Muse Mascot",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                        error = {
-                          androidx.compose.foundation.Image(
-                            painter = painterResource(R.drawable.ic_muse_avatar),
-                            contentDescription = "Muse Mascot",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize().clip(CircleShape),
-                          )
-                        }
-                      )
-                    } else {
-                      androidx.compose.foundation.Image(
-                        painter = painterResource(R.drawable.ic_muse_avatar),
-                        contentDescription = "Muse Mascot",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                      )
-                    }
-                  }
-                  Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    shadowElevation = 2.dp,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                    modifier = Modifier.padding(top = 2.dp),
-                  ) {
-                    Text(
-                      text = workspaceState.overview.agentName.ifBlank { "Muse" },
-                      style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                      color = MaterialTheme.colorScheme.onSurface,
-                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                    )
-                  }
-                }
-
-                // Right: Gift box button with blue unread badge
-                Surface(
-                  shape = CircleShape,
-                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                  shadowElevation = 1.dp,
-                  modifier = Modifier.size(48.dp),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    IconButton(
-                      onClick = { workspaceViewModel.openRedeemDialog() },
-                      modifier = Modifier.testTag("topbar_gift_button"),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Rounded.CardGiftcard,
-                        contentDescription = "Redeem referral code",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                      )
-                    }
-                    Surface(
-                      shape = CircleShape,
-                      color = androidx.compose.ui.graphics.Color(0xFF1877F2),
-                      modifier = Modifier.align(Alignment.TopEnd).padding(9.dp).size(9.dp),
-                    ) {}
-                  }
-                }
-              }
-            }
-          } else {
-            // Header for other tabs (Feed, Ideas, Goals, Settings, etc.)
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-              Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                Surface(
-                  shape = CircleShape,
-                  color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                  modifier = Modifier.size(42.dp),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    IconButton(
-                      onClick = { scope.launch { drawerState.open() } },
-                      modifier = Modifier.testTag("open_drawer_button"),
-                    ) {
-                      Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = "Open sidebar",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                      )
-                    }
-                    Surface(
-                      shape = CircleShape,
-                      color = statusDotColor,
-                      modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(8.dp),
-                    ) {}
-                  }
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
+            },
+            title = {
+              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Image(
+                  painter = painterResource(R.drawable.ic_muse_avatar),
+                  contentDescription = stringResource(R.string.app_name),
+                  contentScale = ContentScale.Crop,
+                  modifier = Modifier.size(30.dp).clip(CircleShape),
+                )
+                Column {
                   Text(
-                    text =
-                      when (workspaceState.activeTab) {
-                        MuseNavTab.CHAT -> workspaceState.activeSessionTitle
-                        MuseNavTab.FEED -> stringResource(R.string.tab_feed)
-                        MuseNavTab.IDEAS -> stringResource(R.string.tab_ideas)
-                        MuseNavTab.GOALS -> stringResource(R.string.tab_goals)
-                        MuseNavTab.SPACES -> stringResource(R.string.tab_library)
-                        MuseNavTab.TASKS -> stringResource(R.string.tab_tasks_activity)
-                        MuseNavTab.SETTINGS -> stringResource(R.string.tab_settings)
-                        MuseNavTab.SESSION_INSPECTOR -> stringResource(R.string.tab_session_inspector)
-                      },
+                    text = if (uiState.selectedTab == WorkspaceTab.MAIN_CHAT) uiState.activeSessionTitle else uiState.selectedTab.label,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                   )
-                  Text(
-                    text =
-                      "${workspaceState.overview.agentName.ifBlank { "Muse" }} • ${workspaceState.vmStatusMessage}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                  )
-                }
-              }
-
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                  onClick = { workspaceViewModel.selectTab(MuseNavTab.TASKS) },
-                  modifier = Modifier.testTag("topbar_tasks_button"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.Schedule,
-                    contentDescription = "Tasks & activity",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                  )
-                }
-                IconButton(
-                  onClick = {
-                    newChatTitle = ""
-                    showNewChatDialog = true
-                  },
-                  modifier = Modifier.testTag("topbar_new_chat_button"),
-                ) {
-                  Icon(
-                    imageVector = Icons.Rounded.Create,
-                    contentDescription = stringResource(R.string.cd_new_chat),
-                    tint = MaterialTheme.colorScheme.primary,
-                  )
-                }
-                if (showInspectorShortcut) {
-                  IconButton(
-                    onClick = onOpenInspector,
-                    modifier = Modifier.testTag("topbar_inspector_button"),
-                  ) {
-                    Icon(
-                      imageVector = Icons.Rounded.Http,
-                      contentDescription = stringResource(R.string.cd_open_inspector),
-                      tint = MaterialTheme.colorScheme.primary,
-                    )
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val connColor = when (uiState.gatewayState.connection) {
+                      is HatchGatewayConnectionState.Connected -> MaterialTheme.colorScheme.tertiary
+                      is HatchGatewayConnectionState.Error -> MaterialTheme.colorScheme.error
+                      else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    val connText = when (val c = uiState.gatewayState.connection) {
+                      is HatchGatewayConnectionState.Connected -> "CVM Ready • ${uiState.gatewayState.vmId.take(10)}"
+                      is HatchGatewayConnectionState.Connecting -> "Connecting CVM…"
+                      is HatchGatewayConnectionState.Reconnecting -> "Reconnecting (${c.attempt})…"
+                      is HatchGatewayConnectionState.Error -> "CVM Offline"
+                      else -> "Standby"
+                    }
+                    Text(connText, style = MaterialTheme.typography.labelSmall, color = connColor, maxLines = 1)
+                    val model = uiState.tokenUsage?.activeModel
+                    if (!model.isNullOrBlank()) {
+                      Surface(shape = RoundedCornerShape(6.dp), color = MaterialTheme.colorScheme.secondaryContainer) {
+                        Text(
+                          text = model,
+                          style = MaterialTheme.typography.labelSmall,
+                          color = MaterialTheme.colorScheme.onSecondaryContainer,
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                        )
+                      }
+                    }
                   }
                 }
               }
+            },
+            actions = {
+              IconButton(
+                onClick = { workspaceViewModel.selectTab(WorkspaceTab.VOICE_CALL) },
+                modifier = Modifier.testTag("topbar_voice_button"),
+              ) {
+                Icon(Icons.Rounded.GraphicEq, contentDescription = stringResource(R.string.cd_voice_call))
+              }
+              IconButton(
+                onClick = workspaceViewModel::startNewChat,
+                modifier = Modifier.testTag("topbar_new_chat_button"),
+              ) {
+                Icon(Icons.Rounded.AddComment, contentDescription = stringResource(R.string.cd_new_chat))
+              }
+              if (showInspectorShortcut) {
+                IconButton(
+                  onClick = onOpenInspector,
+                  modifier = Modifier.testTag("topbar_inspector_button"),
+                ) {
+                  Icon(Icons.Rounded.Http, contentDescription = stringResource(R.string.cd_open_inspector))
+                }
+              }
+            },
+          )
+        },
+      ) { innerPadding ->
+        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+          when (uiState.selectedTab) {
+            WorkspaceTab.MAIN_CHAT -> {
+              MuseChatScreen(
+                uiState = uiState,
+                onComposerChange = workspaceViewModel::onComposerChanged,
+                onSend = { prompt -> workspaceViewModel.sendMessage(overridePrompt = prompt) },
+                onPickPhotoUri = workspaceViewModel::addPickedPhotoUri,
+                onRemovePendingPhoto = workspaceViewModel::removePendingPhoto,
+                onDeleteMessage = workspaceViewModel::deleteMessage,
+                onStartVoiceCall = {
+                  workspaceViewModel.selectTab(WorkspaceTab.VOICE_CALL)
+                  workspaceViewModel.startVoiceCall()
+                },
+                onReconnectGateway = { workspaceViewModel.connectAndLoadInitialData(forceReconnect = true) },
+                onDismissError = workspaceViewModel::dismissWorkspaceError,
+              )
             }
-          }
-        }
-      },
-      bottomBar = {
-        NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-          NavigationBarItem(
-            selected = workspaceState.activeTab == MuseNavTab.CHAT,
-            onClick = { workspaceViewModel.selectTab(MuseNavTab.CHAT) },
-            icon = { Icon(Icons.Rounded.ChatBubble, contentDescription = null) },
-            label = { Text("Chat") },
-          )
-          NavigationBarItem(
-            selected = workspaceState.activeTab == MuseNavTab.FEED,
-            onClick = { workspaceViewModel.selectTab(MuseNavTab.FEED) },
-            icon = { Icon(Icons.Rounded.Newspaper, contentDescription = null) },
-            label = { Text("Feed") },
-          )
-          NavigationBarItem(
-            selected = workspaceState.activeTab == MuseNavTab.IDEAS,
-            onClick = { workspaceViewModel.selectTab(MuseNavTab.IDEAS) },
-            icon = { Icon(Icons.Rounded.Lightbulb, contentDescription = null) },
-            label = { Text("Ideas") },
-          )
-          NavigationBarItem(
-            selected = workspaceState.activeTab == MuseNavTab.GOALS,
-            onClick = { workspaceViewModel.selectTab(MuseNavTab.GOALS) },
-            icon = { Icon(Icons.Rounded.CheckBox, contentDescription = null) },
-            label = { Text("Goals") },
-          )
-        }
-      },
-    ) { innerPadding ->
-      Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-        when (workspaceState.activeTab) {
-          MuseNavTab.CHAT -> {
-            MuseChatScreen(
-              uiState = workspaceState,
-              onComposerChange = workspaceViewModel::onComposerTextChanged,
-              onSendMessage = workspaceViewModel::sendMessage,
-              onNewChatClick = {
-                newChatTitle = ""
-                showNewChatDialog = true
-              },
-              onReconnectVm = { workspaceViewModel.connectWorkspace(forceReconnect = true) },
-              onOpenInspector = onOpenInspector,
-              onDismissError = workspaceViewModel::clearWorkspaceError,
-            )
-          }
-          MuseNavTab.FEED -> {
-            FeedTabContent(
-              items = workspaceState.feedItems,
-              isLoading = workspaceState.isLoadingFeed,
-              onRefresh = workspaceViewModel::loadFeed,
-              onRegenerate = workspaceViewModel::regenerateFeed,
-              onReact = workspaceViewModel::reactToFeedUnit,
-              onDiscussInChat = { unit ->
-                workspaceViewModel.selectMainChat()
-                workspaceViewModel.sendMessage("Tell me more about: ${unit.title}")
-              },
-            )
-          }
-          MuseNavTab.IDEAS -> {
-            IdeasTabContent(
-              items = workspaceState.ideaItems,
-              isLoading = workspaceState.isLoadingIdeas,
-              onRefresh = workspaceViewModel::loadIdeas,
-              onRunIdea = workspaceViewModel::runIdeaCard,
-            )
-          }
-          MuseNavTab.GOALS -> {
-            GoalsTabContent(
-              items = workspaceState.goalItems,
-              isLoading = workspaceState.isLoadingGoals,
-              onRefresh = workspaceViewModel::loadGoals,
-              onDeleteGoal = workspaceViewModel::deleteGoal,
-            )
-          }
-          MuseNavTab.SPACES -> {
-            SpacesTabContent(
-              items = workspaceState.spaceItems,
-              isLoading = workspaceState.isLoadingSpaces,
-              onRefresh = workspaceViewModel::loadSpaces,
-            )
-          }
-          MuseNavTab.TASKS -> {
-            TasksTabContent(
-              uiState = workspaceState,
-              onRefresh = workspaceViewModel::loadTasksAndActivity,
-              onToggleTask = workspaceViewModel::toggleTaskEnabled,
-              onRunTask = workspaceViewModel::runTaskNow,
-            )
-          }
-          MuseNavTab.SETTINGS -> {
-            MuseSettingsScreen(
-              authState = authState,
-              workspaceState = workspaceState,
-              onBackToChat = { workspaceViewModel.selectTab(MuseNavTab.CHAT) },
-              onRefreshOverview = workspaceViewModel::loadOverview,
-              onReconnectVm = { workspaceViewModel.connectWorkspace(forceReconnect = true) },
-              onOpenSessionInspector = { workspaceViewModel.selectTab(MuseNavTab.SESSION_INSPECTOR) },
-              onOpenApiInspector = onOpenInspector,
-              onOpenRedeemDialog = workspaceViewModel::openRedeemDialog,
-              onCloseRedeemDialog = workspaceViewModel::closeRedeemDialog,
-              onRedeemCode = workspaceViewModel::redeemReferralCode,
-              onSignOut = {
-                workspaceViewModel.resetAndDisconnect()
-                onSignOut()
-              },
-            )
-          }
-          MuseNavTab.SESSION_INSPECTOR -> {
-            DashboardScreen(
-              uiState = authState,
-              cookies = cookies,
-              showInspectorButton = showInspectorShortcut,
-              onRefreshPostLogin = onRefreshPostLogin,
-              onSignOut = {
-                workspaceViewModel.resetAndDisconnect()
-                onSignOut()
-              },
-              onOpenInspector = onOpenInspector,
-              onDismissError = onDismissAuthError,
-            )
+            WorkspaceTab.VOICE_CALL -> {
+              MuseVoiceCallScreen(
+                connectionState = voiceState,
+                liveTranscript = voiceTranscript,
+                micLevel = voiceMicLevel,
+                isMuted = voiceMuted,
+                autoSpeak = uiState.voiceAutoSpeak,
+                lastAssistantReply = uiState.activeMessages.lastOrNull { it.role == ChatRole.ASSISTANT }?.text,
+                onStartCall = workspaceViewModel::startVoiceCall,
+                onEndCall = workspaceViewModel::stopVoiceCall,
+                onToggleMute = workspaceViewModel::toggleVoiceMute,
+                onAutoSpeakChange = workspaceViewModel::setVoiceAutoSpeak,
+              )
+            }
+            WorkspaceTab.FEED -> {
+              MuseFeedScreen(
+                feedState = uiState.feedState,
+                onRefresh = workspaceViewModel::refreshFeed,
+                onRegenerate = workspaceViewModel::regenerateFeed,
+                onReact = workspaceViewModel::reactFeed,
+                onOpenInChat = workspaceViewModel::askMuseInChat,
+              )
+            }
+            WorkspaceTab.IDEAS -> {
+              MuseIdeasScreen(
+                ideasState = uiState.ideasState,
+                onRefresh = workspaceViewModel::refreshIdeas,
+                onExecuteIdea = workspaceViewModel::askMuseInChat,
+              )
+            }
+            WorkspaceTab.GOALS -> {
+              MuseGoalsScreen(
+                goalsState = uiState.goalsState,
+                onRefresh = workspaceViewModel::refreshGoals,
+                onCreateGoal = workspaceViewModel::createGoal,
+                onDeleteGoal = workspaceViewModel::deleteGoal,
+              )
+            }
+            WorkspaceTab.SPACES -> {
+              MuseSpacesScreen(
+                spacesState = uiState.spacesState,
+                onRefresh = workspaceViewModel::refreshSpaces,
+                onCreateSpace = workspaceViewModel::createSpace,
+                onOpenSharedFrame = { url ->
+                  workspaceViewModel.updateBrowserUrl(url)
+                  workspaceViewModel.selectTab(WorkspaceTab.BROWSER_FILES)
+                },
+              )
+            }
+            WorkspaceTab.BROWSER_FILES -> {
+              MuseBrowserAndFilesScreen(
+                browserUrl = uiState.browserUrl,
+                onBrowserUrlChange = workspaceViewModel::updateBrowserUrl,
+                onAskMuseAboutUrl = { url -> workspaceViewModel.askMuseInChat("Browse and summarize this URL: $url") },
+                filesState = uiState.filesState,
+                currentDir = uiState.currentDirectory,
+                previewTitle = uiState.previewFileTitle,
+                previewText = uiState.previewFileText,
+                onRefreshFiles = { workspaceViewModel.refreshFiles(uiState.currentDirectory) },
+                onNavigateParent = { workspaceViewModel.refreshFiles(".") },
+                onOpenFileOrDir = workspaceViewModel::previewVmFile,
+                onClosePreview = workspaceViewModel::closeFilePreview,
+                onDeleteFile = workspaceViewModel::deleteVmFile,
+              )
+            }
+            WorkspaceTab.TASKS_APPROVALS -> {
+              MuseTasksAndApprovalsScreen(
+                tasksState = uiState.tasksState,
+                activityState = uiState.activityState,
+                approvalsState = uiState.approvalsState,
+                onRefresh = workspaceViewModel::refreshTasksAndApprovals,
+                onRespondApproval = workspaceViewModel::respondApproval,
+                onToggleTask = workspaceViewModel::toggleTask,
+              )
+            }
+            WorkspaceTab.CONNECTORS -> {
+              MuseConnectorsScreen(
+                connectorsState = uiState.connectorsState,
+                channelsState = uiState.channelsState,
+                onRefresh = workspaceViewModel::refreshConnectorsAndChannels,
+                onLaunchOAuthUrl = { url ->
+                  workspaceViewModel.updateBrowserUrl(url)
+                  workspaceViewModel.selectTab(WorkspaceTab.BROWSER_FILES)
+                },
+              )
+            }
+            WorkspaceTab.TRAVEL_SHOP_MAIL -> {
+              MuseTravelShopMailScreen(onDispatchPrompt = workspaceViewModel::askMuseInChat)
+            }
+            WorkspaceTab.SETTINGS -> {
+              MuseSettingsScreen(
+                uiState = uiState,
+                authState = authState,
+                onThemeChange = workspaceViewModel::setThemeMode,
+                onReconnectGateway = { workspaceViewModel.connectAndLoadInitialData(forceReconnect = true) },
+                onDisconnectGateway = workspaceViewModel::disconnectGateway,
+                onRefreshAccount = workspaceViewModel::refreshSettingsData,
+                onRedeemInvite = workspaceViewModel::redeemInvite,
+                onToggleStatefulSharing = workspaceViewModel::setStatefulSharing,
+                onProbeGraphQl = workspaceViewModel::probeGraphQl,
+                onRefreshPostLogin = onRefreshPostLogin,
+                onSignOut = {
+                  workspaceViewModel.disconnectGateway()
+                  onSignOut()
+                },
+              )
+            }
+            WorkspaceTab.SESSION_INSPECTOR -> {
+              MuseSessionAndCookiesScreen(
+                authState = authState,
+                cookies = cookies,
+                onRefreshPostLogin = onRefreshPostLogin,
+              )
+            }
           }
         }
       }
+    }
+
+    if (usePermanentDrawer) {
+      PermanentNavigationDrawer(
+        drawerContent = drawerContentBlock,
+        content = mainScaffold,
+      )
+    } else {
+      ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = drawerContentBlock,
+        content = mainScaffold,
+      )
     }
   }
 }

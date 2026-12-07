@@ -127,10 +127,10 @@ class NoiseProtocolUnitTest {
     val sessionsRoot = json.parseToJsonElement(
       """{"sessions":[{"session_id":"s-1","title":"\u2068Open SQL website\u2069","is_thread":true,"pinned":true,"updated_at_ms":2000},{"session_id":"s-arch","title":"Old","is_thread":true,"archived":true,"updated_at_ms":1000}]}"""
     )
-    val sessions = MuseJsonParsers.parseSessions(sessionsRoot)
+    val (sessions, _) = MuseJsonParsers.parseSessionsPage(sessionsRoot)
     assertEquals(1, sessions.size)
     assertEquals("Open SQL website", sessions[0].title)
-    assertTrue(sessions[0].pinned)
+    assertTrue(sessions[0].isPinned)
 
     val historyRoot = json.parseToJsonElement(
       """{"chat_events":[{"seq":10,"event_name":"message.user","payload":{"role":"user","display_text":"Hi Muse","message_id":"m1"}},{"seq":11,"event_name":"message.assistant","payload":{"role":"assistant","display_text":"Hello! [[hatch_widget:w1]]","message_id":"m2","widgets":[{"widget_id":"w1","kind":"option","data":{"options":[{"label":"Yes, continue"},{"label":"Open Spaces"}]}}]}}]}"""
@@ -138,11 +138,11 @@ class NoiseProtocolUnitTest {
     val (maxSeq, msgs) = MuseJsonParsers.parseHistoryEvents(historyRoot)
     assertEquals(11L, maxSeq)
     assertEquals(2, msgs.size)
-    assertTrue(msgs[0].isUser)
-    assertFalse(msgs[1].isUser)
+    assertEquals(com.example.network.workspace.ChatRole.USER, msgs[0].role)
+    assertEquals(com.example.network.workspace.ChatRole.ASSISTANT, msgs[1].role)
     assertEquals("Hello!", msgs[1].text)
     assertEquals(2, msgs[1].quickReplies.size)
-    assertEquals("Yes, continue", msgs[1].quickReplies[0].text)
+    assertEquals("Yes, continue", msgs[1].quickReplies[0])
 
     val feedRoot = json.parseToJsonElement(
       """{"days":[{"local_date":"2026-12-04","editions":[{"kind":"morning","units":[{"unit_id":"u1","title":"Morning Briefing","summary":"3 items"}]}]}]}"""

@@ -19,6 +19,8 @@ data class MuseExtendedColors(
   val httpRedirect: Color,
   val httpError: Color,
   val codeSurface: Color,
+  val userBubbleBg: Color,
+  val userBubbleFg: Color,
 )
 
 val LocalMuseExtendedColors = staticCompositionLocalOf {
@@ -27,6 +29,8 @@ val LocalMuseExtendedColors = staticCompositionLocalOf {
     httpRedirect = DarkHttpRedirect,
     httpError = DarkHttpError,
     codeSurface = DarkCodeSurface,
+    userBubbleBg = Color(0xFFD2E8FF),
+    userBubbleFg = Color(0xFF0A1929),
   )
 }
 
@@ -98,18 +102,24 @@ private val MuseLightColorScheme =
 
 val MuseShapes =
   Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
     large = RoundedCornerShape(22.dp),
     extraLarge = RoundedCornerShape(28.dp),
   )
 
 @Composable
-fun MuseAuthTheme(
-  darkTheme: Boolean = isSystemInDarkTheme(),
+fun MuseTheme(
+  themeMode: String = "system",
   content: @Composable () -> Unit,
 ) {
+  val darkTheme =
+    when (themeMode.lowercase()) {
+      "dark" -> true
+      "light" -> false
+      else -> isSystemInDarkTheme()
+    }
   val colorScheme = if (darkTheme) MuseDarkColorScheme else MuseLightColorScheme
   val extendedColors =
     if (darkTheme) {
@@ -118,6 +128,8 @@ fun MuseAuthTheme(
         httpRedirect = DarkHttpRedirect,
         httpError = DarkHttpError,
         codeSurface = DarkCodeSurface,
+        userBubbleBg = Color(0xFFD2E8FF),
+        userBubbleFg = Color(0xFF0A1929),
       )
     } else {
       MuseExtendedColors(
@@ -125,6 +137,8 @@ fun MuseAuthTheme(
         httpRedirect = LightHttpRedirect,
         httpError = LightHttpError,
         codeSurface = LightCodeSurface,
+        userBubbleBg = Color(0xFF0284C7),
+        userBubbleFg = Color(0xFFFFFFFF),
       )
     }
 

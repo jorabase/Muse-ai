@@ -1,14 +1,21 @@
 package com.example.ui.workspace
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -21,767 +28,538 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.BrokenImage
-import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
 import com.example.R
+import com.example.network.workspace.ChatMediaAttachment
 import com.example.network.workspace.ChatMessageItem
-import com.example.network.workspace.VmConnectionPhase
+import com.example.network.workspace.ChatRole
 import com.example.ui.theme.LocalMuseExtendedColors
 
-/**
- * Custom modifier that draws a dashed / dotted outline around a rounded rectangle,
- * matching the Muse app's `button_style: "dotted_lines"` design spec.
- */
-fun Modifier.dashedBorder(
-  strokeWidth: Dp = 1.dp,
-  color: Color,
-  cornerRadius: Dp = 14.dp,
-  dashLength: Dp = 6.dp,
-  gapLength: Dp = 4.dp,
-): Modifier =
-  this.drawBehind {
-    val stroke =
-      Stroke(
-        width = strokeWidth.toPx(),
-        pathEffect =
-          PathEffect.dashPathEffect(
-            floatArrayOf(dashLength.toPx(), gapLength.toPx()),
-            0f,
-          ),
-      )
-    drawRoundRect(
-      color = color,
-      size = size,
-      cornerRadius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx()),
-      style = stroke,
-    )
-  }
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MuseChatScreen(
   uiState: MuseWorkspaceUiState,
   onComposerChange: (String) -> Unit,
-  onSendMessage: (String?) -> Unit,
-  onNewChatClick: () -> Unit,
-  onReconnectVm: () -> Unit,
-  onOpenInspector: () -> Unit,
+  onSend: (String?) -> Unit,
+  onPickPhotoUri: (android.net.Uri) -> Unit,
+  onRemovePendingPhoto: (android.net.Uri) -> Unit,
+  onDeleteMessage: (String) -> Unit,
+  onStartVoiceCall: () -> Unit,
+  onReconnectGateway: () -> Unit,
   onDismissError: () -> Unit,
-  modifier: Modifier = Modifier,
 ) {
-  val context = LocalContext.current
   val listState = rememberLazyListState()
-  var fullScreenImageUrl by rememberSaveable { mutableStateOf<String?>(null) }
-  var fullScreenImageTitle by rememberSaveable { mutableStateOf("") }
+  val context = LocalContext.current
+  val clipboard = LocalClipboardManager.current
+  var lightboxAttachment by remember { mutableStateOf<ChatMediaAttachment?>(null) }
 
-  LaunchedEffect(uiState.messages.size, uiState.streamingReplyText, uiState.isSendingMessage) {
-    val totalCount = uiState.messages.size + (if (uiState.isSendingMessage) 1 else 0)
-    if (totalCount > 0) {
-      listState.animateScrollToItem(totalCount - 1)
+  val photoPickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.PickVisualMedia(),
+  ) { uri ->
+    if (uri != null) onPickPhotoUri(uri)
+  }
+
+  LaunchedEffect(uiState.activeMessages.size, uiState.streamingPartialText, uiState.streamingMedia.size) {
+    val total = uiState.activeMessages.size + if (uiState.isSending) 1 else 0
+    if (total > 0) {
+      runCatching { listState.animateScrollToItem(total - 1) }
     }
   }
 
-  // Full-screen image preview dialog
-  if (fullScreenImageUrl != null) {
-    AlertDialog(
-      onDismissRequest = { fullScreenImageUrl = null },
-      title = {
-        Text(
-          text = fullScreenImageTitle.ifBlank { "Muse Generated Image" },
-          style = MaterialTheme.typography.titleMedium,
-        )
-      },
-      text = {
-        Column(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+  Column(modifier = Modifier.fillMaxSize()) {
+    if (!uiState.workspaceError.isNullOrBlank()) {
+      Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+      ) {
+        Row(
+          modifier = Modifier.padding(12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-          SubcomposeAsyncImage(
-            model =
-              ImageRequest.Builder(context)
-                .data(fullScreenImageUrl)
-                .crossfade(true)
-                .build(),
-            contentDescription = fullScreenImageTitle,
-            contentScale = ContentScale.Fit,
-            modifier =
-              Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp)
-                .clip(RoundedCornerShape(12.dp)),
-            loading = {
-              Box(
-                modifier = Modifier.fillMaxWidth().height(200.dp),
-                contentAlignment = Alignment.Center,
-              ) {
-                CircularProgressIndicator()
-              }
-            },
-            error = {
-              Box(
-                modifier = Modifier.fillMaxWidth().height(160.dp),
-                contentAlignment = Alignment.Center,
-              ) {
-                Text(
-                  text = "Unable to load image",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = MaterialTheme.colorScheme.error,
-                )
-              }
-            },
+          Text(
+            text = uiState.workspaceError,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.weight(1f),
           )
-        }
-      },
-      confirmButton = {
-        TextButton(
-          onClick = {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Image URL", fullScreenImageUrl ?: ""))
-            Toast.makeText(context, "Image URL copied to clipboard", Toast.LENGTH_SHORT).show()
+          TextButton(onClick = onReconnectGateway) { Text("Reconnect") }
+          IconButton(onClick = onDismissError, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Rounded.Close, contentDescription = "Dismiss", modifier = Modifier.size(16.dp))
           }
-        ) {
-          Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-          Spacer(Modifier.width(4.dp))
-          Text("Copy Link")
         }
-      },
-      dismissButton = {
-        TextButton(onClick = { fullScreenImageUrl = null }) {
-          Text("Close")
-        }
-      },
-    )
-  }
-
-  Column(modifier = modifier.fillMaxSize()) {
-    // Error / connection status banner
-    if (uiState.vmPhase != VmConnectionPhase.CONNECTED || !uiState.workspaceError.isNullOrBlank()) {
-      VmStatusBanner(
-        uiState = uiState,
-        onReconnect = onReconnectVm,
-        onOpenInspector = onOpenInspector,
-        onDismissError = onDismissError,
-      )
+      }
     }
 
-    // Message transcript
-    Box(
-      modifier = Modifier.weight(1f).fillMaxWidth(),
-      contentAlignment = Alignment.Center,
-    ) {
-      if (uiState.isLoadingHistory && uiState.messages.isEmpty()) {
+    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+      if (uiState.isLoadingMessages && uiState.activeMessages.isEmpty()) {
+        CircularProgressIndicator()
+      } else if (uiState.activeMessages.isEmpty() && !uiState.isSending) {
         Column(
+          modifier = Modifier.widthIn(max = 540.dp).padding(24.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(10.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-          CircularProgressIndicator()
+          Image(
+            painter = painterResource(R.drawable.ic_muse_avatar),
+            contentDescription = stringResource(R.string.app_name),
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(72.dp).clip(CircleShape),
+          )
           Text(
-            text = "Loading ${uiState.activeSessionTitle}…",
-            style = MaterialTheme.typography.bodySmall,
+            text = "How can Muse help you today?",
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.Bold,
+          )
+          Text(
+            text = "Encrypted Confidential VM is ready for chat, image generation, browsing tasks, and voice.",
+            style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
-        }
-      } else if (uiState.messages.isEmpty() && !uiState.isSendingMessage) {
-        Column(
-          modifier = Modifier.padding(28.dp).widthIn(max = 440.dp),
-          horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Text(
-            text =
-              if (uiState.activeSessionId == null) {
-                "Start talking with ${uiState.overview.agentName.ifBlank { "Muse" }}"
-              } else {
-                uiState.activeSessionTitle
-              },
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface,
-          )
-          Text(
-            text =
-              if (uiState.vmPhase == VmConnectionPhase.CONNECTED) {
-                "Connected directly to your personal Muse VM over Noise XX. Send any message below."
-              } else {
-                "Waiting for personal VM connection (requires active US/CA session)."
-              },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-          )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            listOf(
+              "Generate an image of a futuristic observatory at dusk",
+              "Summarize my recent tasks & goals",
+              "Help me plan a weekend trip",
+            ).forEach { starter ->
+              AssistChip(
+                onClick = { onSend(starter) },
+                leadingIcon = { Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text(starter, maxLines = 1) },
+              )
+            }
+          }
         }
       } else {
         LazyColumn(
           state = listState,
-          modifier = Modifier.fillMaxSize().testTag("chat_message_list"),
-          contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-          verticalArrangement = Arrangement.spacedBy(14.dp),
+          contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
         ) {
-          items(uiState.messages, key = { it.id }) { msg ->
-            ChatMessageRow(
-              msg = msg,
-              onQuickReply = { optionText -> onSendMessage(optionText) },
-              onViewImage = { url, title ->
-                fullScreenImageUrl = url
-                fullScreenImageTitle = title
+          items(uiState.activeMessages, key = { it.id }) { msg ->
+            ChatMessageBubble(
+              message = msg,
+              onAttachmentClick = { lightboxAttachment = it },
+              onQuickReplyClick = { onSend(it) },
+              onCopyClick = { clipboard.setText(AnnotatedString(msg.text)) },
+              onShareClick = {
+                val shareBody = msg.shareUrl ?: msg.text
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                  type = "text/plain"
+                  putExtra(Intent.EXTRA_TEXT, shareBody)
+                }
+                context.startActivity(Intent.createChooser(intent, "Share Muse response"))
               },
+              onDeleteClick = { onDeleteMessage(msg.id) },
             )
           }
-          if (uiState.isSendingMessage) {
+
+          if (uiState.isSending) {
             item(key = "streaming_bubble") {
-              StreamingAssistantRow(
-                activityText = uiState.agentActivityText,
-                partialText = uiState.streamingReplyText,
-              )
-            }
-          }
-        }
-      }
-    }
-
-    // Bottom Composer matching Muse app screenshot: (+) [ Message ] (Send/Mic)
-    Surface(
-      color = MaterialTheme.colorScheme.background,
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier =
-          Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        Surface(
-          shape = CircleShape,
-          color = MaterialTheme.colorScheme.surfaceContainerHigh,
-          modifier = Modifier.size(46.dp),
-        ) {
-          IconButton(
-            onClick = onNewChatClick,
-            modifier = Modifier.testTag("composer_new_chat_button"),
-          ) {
-            Icon(
-              imageVector = Icons.Rounded.Add,
-              contentDescription = stringResource(R.string.cd_new_chat),
-              tint = MaterialTheme.colorScheme.onSurface,
-            )
-          }
-        }
-
-        Surface(
-          shape = RoundedCornerShape(24.dp),
-          color = MaterialTheme.colorScheme.surfaceContainerLow,
-          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-          modifier = Modifier.weight(1f),
-        ) {
-          Box(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-            contentAlignment = Alignment.CenterStart,
-          ) {
-            if (uiState.composerText.isEmpty()) {
-              Text(
-                text = stringResource(R.string.chat_composer_placeholder),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            }
-            BasicTextField(
-              value = uiState.composerText,
-              onValueChange = onComposerChange,
-              maxLines = 5,
-              textStyle =
-                MaterialTheme.typography.bodyLarge.copy(
-                  color = MaterialTheme.colorScheme.onSurface,
+              ChatMessageBubble(
+                message = ChatMessageItem(
+                  id = "streaming_now",
+                  role = ChatRole.ASSISTANT,
+                  text = uiState.streamingPartialText.ifBlank { "Thinking…" },
+                  attachments = uiState.streamingMedia,
+                  isStreaming = true,
                 ),
-              cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-              modifier = Modifier.fillMaxWidth().testTag("chat_composer_input"),
-            )
-          }
-        }
-
-        val hasText = uiState.composerText.isNotBlank()
-        val canSend =
-          hasText &&
-            !uiState.isSendingMessage &&
-            uiState.vmPhase == VmConnectionPhase.CONNECTED
-
-        Surface(
-          shape = CircleShape,
-          color =
-            if (canSend) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.surfaceContainerHigh,
-          modifier = Modifier.size(46.dp),
-        ) {
-          IconButton(
-            onClick = {
-              if (canSend) {
-                onSendMessage(null)
-              }
-            },
-            enabled = canSend || !hasText,
-            modifier = Modifier.testTag("chat_send_button"),
-          ) {
-            if (uiState.isSendingMessage) {
-              CircularProgressIndicator(
-                modifier = Modifier.size(20.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.primary,
-              )
-            } else if (hasText) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Rounded.Send,
-                contentDescription = stringResource(R.string.cd_send_message),
-                tint =
-                  if (canSend) MaterialTheme.colorScheme.onPrimary
-                  else MaterialTheme.colorScheme.onSurfaceVariant,
-              )
-            } else {
-              Icon(
-                imageVector = Icons.Rounded.Mic,
-                contentDescription = "Dictation",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                onAttachmentClick = { lightboxAttachment = it },
+                onQuickReplyClick = {},
+                onCopyClick = {},
+                onShareClick = {},
+                onDeleteClick = {},
               )
             }
           }
         }
       }
     }
-  }
-}
 
-@Composable
-private fun ChatMessageRow(
-  msg: ChatMessageItem,
-  onQuickReply: (String) -> Unit,
-  onViewImage: (String, String) -> Unit,
-) {
-  val context = LocalContext.current
-  var menuExpanded by remember { mutableStateOf(false) }
-
-  if (msg.isUser) {
-    // User message bubble: sky blue background, aligned to end
-    Column(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalAlignment = Alignment.End,
-    ) {
-      Surface(
-        shape = RoundedCornerShape(20.dp, 20.dp, 4.dp, 20.dp),
-        color = Color(0xFFD2E8FF),
-        modifier = Modifier.widthIn(max = 310.dp),
-      ) {
-        SelectionContainer {
-          Text(
-            text = msg.text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color(0xFF0F1E2E),
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-          )
-        }
-      }
-
-      // Three-dots menu under message
-      Box {
-        IconButton(
-          onClick = { menuExpanded = true },
-          modifier = Modifier.size(28.dp).padding(top = 2.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.MoreHoriz,
-            contentDescription = "Message options",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            modifier = Modifier.size(16.dp),
-          )
-        }
-        DropdownMenu(
-          expanded = menuExpanded,
-          onDismissRequest = { menuExpanded = false },
-        ) {
-          DropdownMenuItem(
-            text = { Text("Copy text") },
-            onClick = {
-              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-              cm.setPrimaryClip(ClipData.newPlainText("Chat Message", msg.text))
-              Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-              menuExpanded = false
-            },
-            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-          )
-        }
-      }
-    }
-  } else {
-    // Assistant message bubble: neutral container, aligned to start
-    Column(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalAlignment = Alignment.Start,
-    ) {
-      Surface(
-        shape = RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.widthIn(max = 340.dp),
-      ) {
-        Column(
-          modifier = Modifier.padding(14.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          // Render generated image if present
-          if (msg.imageUrl != null) {
-            Surface(
-              shape = RoundedCornerShape(14.dp),
-              color = MaterialTheme.colorScheme.surfaceContainerHighest,
-              modifier =
-                Modifier
-                  .fillMaxWidth()
-                  .clip(RoundedCornerShape(14.dp))
-                  .clickable { onViewImage(msg.imageUrl, msg.text) }
-                  .testTag("chat_image_card"),
-            ) {
-              Box(modifier = Modifier.fillMaxWidth()) {
-                SubcomposeAsyncImage(
-                  model =
-                    ImageRequest.Builder(context)
-                      .data(msg.imageUrl)
-                      .crossfade(true)
-                      .build(),
-                  contentDescription = msg.text.ifBlank { "Muse Image" },
-                  contentScale = ContentScale.FillWidth,
-                  modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 340.dp),
-                  loading = {
-                    Box(
-                      modifier = Modifier.fillMaxWidth().height(180.dp),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
-                    }
-                  },
-                  error = {
-                    Box(
-                      modifier = Modifier.fillMaxWidth().height(140.dp),
-                      contentAlignment = Alignment.Center,
-                    ) {
-                      Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                      ) {
-                        Icon(
-                          imageVector = Icons.Rounded.BrokenImage,
-                          contentDescription = null,
-                          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                          text = "Tap to open preview",
-                          style = MaterialTheme.typography.labelSmall,
-                          color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                      }
-                    }
-                  },
-                )
-                // Expand button overlay
-                Surface(
-                  shape = CircleShape,
-                  color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
-                  modifier =
-                    Modifier
-                      .align(Alignment.TopEnd)
-                      .padding(8.dp)
-                      .size(28.dp),
-                ) {
-                  Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                      imageVector = Icons.Rounded.OpenInFull,
-                      contentDescription = "Expand image",
-                      modifier = Modifier.size(14.dp),
-                      tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                  }
-                }
-              }
-            }
-          }
-
-          // Message text
-          if (msg.text.isNotBlank()) {
-            SelectionContainer {
-              Text(
-                text = msg.text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-              )
-            }
-          }
-
-          // Widget options: Full-width dotted border buttons
-          if (msg.quickReplies.isNotEmpty()) {
-            Column(
-              modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              msg.quickReplies.forEach { opt ->
-                Surface(
-                  shape = RoundedCornerShape(14.dp),
-                  color = Color.Transparent,
-                  modifier =
-                    Modifier
-                      .fillMaxWidth()
-                      .dashedBorder(
-                        strokeWidth = 1.dp,
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                        cornerRadius = 14.dp,
-                      )
-                      .clip(RoundedCornerShape(14.dp))
-                      .clickable { onQuickReply(opt.text) }
-                      .testTag("widget_option_${opt.text}"),
-                ) {
-                  Box(
-                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 16.dp),
-                    contentAlignment = Alignment.CenterStart,
-                  ) {
-                    Text(
-                      text = opt.text,
-                      style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                      color = MaterialTheme.colorScheme.onSurface,
-                    )
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-
-      // Three-dots menu under assistant message
-      Box {
-        IconButton(
-          onClick = { menuExpanded = true },
-          modifier = Modifier.size(28.dp).padding(top = 2.dp),
-        ) {
-          Icon(
-            imageVector = Icons.Rounded.MoreHoriz,
-            contentDescription = "Message options",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-            modifier = Modifier.size(16.dp),
-          )
-        }
-        DropdownMenu(
-          expanded = menuExpanded,
-          onDismissRequest = { menuExpanded = false },
-        ) {
-          DropdownMenuItem(
-            text = { Text("Copy text") },
-            onClick = {
-              val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-              cm.setPrimaryClip(ClipData.newPlainText("Chat Message", msg.text))
-              Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-              menuExpanded = false
-            },
-            leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-          )
-          if (msg.imageUrl != null) {
-            DropdownMenuItem(
-              text = { Text("View image full size") },
-              onClick = {
-                onViewImage(msg.imageUrl, msg.text)
-                menuExpanded = false
-              },
-              leadingIcon = { Icon(Icons.Rounded.OpenInFull, contentDescription = null) },
-            )
-            DropdownMenuItem(
-              text = { Text("Copy image link") },
-              onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("Image URL", msg.imageUrl))
-                Toast.makeText(context, "Image link copied", Toast.LENGTH_SHORT).show()
-                menuExpanded = false
-              },
-              leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
-            )
-          }
-        }
-      }
-    }
-  }
-}
-
-@Composable
-private fun StreamingAssistantRow(
-  activityText: String,
-  partialText: String,
-) {
-  Column(
-    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-    verticalArrangement = Arrangement.spacedBy(6.dp),
-  ) {
-    Row(
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-      Text(
-        text = activityText.ifBlank { "Muse is thinking…" },
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.primary,
-      )
-    }
-    if (partialText.isNotBlank()) {
-      Surface(
-        shape = RoundedCornerShape(20.dp, 20.dp, 20.dp, 6.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.widthIn(max = 340.dp),
-      ) {
-        Text(
-          text = partialText,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurface,
-          modifier = Modifier.padding(14.dp),
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun VmStatusBanner(
-  uiState: MuseWorkspaceUiState,
-  onReconnect: () -> Unit,
-  onOpenInspector: () -> Unit,
-  onDismissError: () -> Unit,
-) {
-  val context = LocalContext.current
-  val extended = LocalMuseExtendedColors.current
-  val isError = uiState.vmPhase == VmConnectionPhase.ERROR || !uiState.workspaceError.isNullOrBlank()
-  val accent =
-    when (uiState.vmPhase) {
-      VmConnectionPhase.GEO_GATED -> extended.httpRedirect
-      VmConnectionPhase.CONNECTING, VmConnectionPhase.WAKING -> MaterialTheme.colorScheme.primary
-      else -> if (isError) extended.httpError else MaterialTheme.colorScheme.primary
-    }
-
-  Surface(
-    shape = MaterialTheme.shapes.medium,
-    color = MaterialTheme.colorScheme.surfaceContainerLow,
-    border = BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
-    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-  ) {
-    Column(
-      modifier = Modifier.padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-      Row(
-        verticalAlignment = Alignment.CenterVertically,
+    // Pending Photo Picker attachments strip
+    if (uiState.pendingPhotos.isNotEmpty()) {
+      LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        if (uiState.vmPhase == VmConnectionPhase.CONNECTING || uiState.vmPhase == VmConnectionPhase.WAKING) {
-          CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = accent)
-        } else {
-          Icon(
-            imageVector = Icons.Rounded.CloudOff,
-            contentDescription = null,
-            tint = accent,
-            modifier = Modifier.size(18.dp),
-          )
+        items(uiState.pendingPhotos, key = { it.uri.toString() }) { photo ->
+          Box(modifier = Modifier.size(72.dp)) {
+            SubcomposeAsyncImage(
+              model = photo.uri,
+              contentDescription = photo.displayName,
+              contentScale = ContentScale.Crop,
+              modifier = Modifier.fillMaxSize().clip(MaterialTheme.shapes.small),
+            )
+            Surface(
+              shape = CircleShape,
+              color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+              modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(2.dp)
+                .size(22.dp)
+                .clickable { onRemovePendingPhoto(photo.uri) },
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Close, contentDescription = "Remove photo", modifier = Modifier.size(14.dp))
+              }
+            }
+          }
         }
+      }
+    }
+
+    // Bottom Composer
+    Surface(
+      color = MaterialTheme.colorScheme.surfaceContainerLow,
+      tonalElevation = 2.dp,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier
+          .widthIn(max = 760.dp)
+          .fillMaxWidth()
+          .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        IconButton(
+          onClick = {
+            photoPickerLauncher.launch(
+              PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            )
+          },
+          modifier = Modifier.size(48.dp).testTag("attach_photo_button"),
+        ) {
+          Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = stringResource(R.string.cd_attach_photo))
+        }
+
+        OutlinedTextField(
+          value = uiState.composerText,
+          onValueChange = onComposerChange,
+          placeholder = { Text(stringResource(R.string.chat_composer_placeholder)) },
+          maxLines = 5,
+          shape = MaterialTheme.shapes.large,
+          modifier = Modifier.weight(1f).testTag("chat_composer_input"),
+        )
+
+        IconButton(
+          onClick = onStartVoiceCall,
+          modifier = Modifier.size(48.dp).testTag("composer_voice_button"),
+        ) {
+          Icon(Icons.Rounded.GraphicEq, contentDescription = stringResource(R.string.cd_voice_call))
+        }
+
+        FilledIconButton(
+          onClick = { onSend(null) },
+          enabled = !uiState.isSending && (uiState.composerText.isNotBlank() || uiState.pendingPhotos.isNotEmpty()),
+          modifier = Modifier.size(48.dp).testTag("send_message_button"),
+        ) {
+          Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = stringResource(R.string.cd_send_message))
+        }
+      }
+    }
+  }
+
+  lightboxAttachment?.let { media ->
+    ImageLightboxDialog(
+      attachment = media,
+      onDismiss = { lightboxAttachment = null },
+    )
+  }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatMessageBubble(
+  message: ChatMessageItem,
+  onAttachmentClick: (ChatMediaAttachment) -> Unit,
+  onQuickReplyClick: (String) -> Unit,
+  onCopyClick: () -> Unit,
+  onShareClick: () -> Unit,
+  onDeleteClick: () -> Unit,
+) {
+  val extended = LocalMuseExtendedColors.current
+  val isUser = message.role == ChatRole.USER
+
+  Column(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+  ) {
+    Surface(
+      shape = RoundedCornerShape(
+        topStart = 20.dp,
+        topEnd = 20.dp,
+        bottomStart = if (isUser) 20.dp else 6.dp,
+        bottomEnd = if (isUser) 6.dp else 20.dp,
+      ),
+      color = when {
+        message.isError -> MaterialTheme.colorScheme.errorContainer
+        isUser -> extended.userBubbleBg
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+      },
+      modifier = Modifier.widthIn(max = 580.dp),
+    ) {
+      Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (message.attachments.isNotEmpty()) {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            message.attachments.forEach { att ->
+              GeneratedMediaCard(
+                attachment = att,
+                onClick = { onAttachmentClick(att) },
+              )
+            }
+          }
+        }
+
+        if (message.text.isNotBlank()) {
+          SelectionContainer {
+            Text(
+              text = message.text,
+              style = MaterialTheme.typography.bodyLarge,
+              color = when {
+                message.isError -> MaterialTheme.colorScheme.onErrorContainer
+                isUser -> extended.userBubbleFg
+                else -> MaterialTheme.colorScheme.onSurface
+              },
+            )
+          }
+        }
+
+        if (message.isStreaming) {
+          Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+            Text("Generating response…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+      }
+    }
+
+    if (!isUser && !message.isStreaming) {
+      Row(
+        modifier = Modifier.padding(top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        IconButton(onClick = onCopyClick, modifier = Modifier.size(34.dp)) {
+          Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy message", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        IconButton(onClick = onShareClick, modifier = Modifier.size(34.dp)) {
+          Icon(Icons.Rounded.Share, contentDescription = "Share message", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!message.isError) {
+          IconButton(onClick = onDeleteClick, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete message", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+      }
+    }
+
+    if (message.quickReplies.isNotEmpty()) {
+      Spacer(Modifier.height(6.dp))
+      FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        message.quickReplies.forEach { reply ->
+          Surface(
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.clickable { onQuickReplyClick(reply) },
+          ) {
+            Text(
+              text = reply,
+              style = MaterialTheme.typography.labelMedium,
+              modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            )
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun GeneratedMediaCard(
+  attachment: ChatMediaAttachment,
+  onClick: () -> Unit,
+) {
+  var reloadKey by remember { mutableStateOf(0) }
+  val context = LocalContext.current
+
+  Box(
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 160.dp, max = 320.dp)
+      .clip(MaterialTheme.shapes.medium)
+      .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
+      .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+      .clickable(onClick = onClick)
+      .testTag("chat_media_${attachment.id}"),
+    contentAlignment = Alignment.Center,
+  ) {
+    SubcomposeAsyncImage(
+      model = ImageRequest.Builder(context)
+        .data(attachment.url)
+        .setParameter("retry", reloadKey, memoryCacheKey = null)
+        .crossfade(true)
+        .build(),
+      contentDescription = attachment.title ?: "Muse generated image",
+      contentScale = ContentScale.Crop,
+      modifier = Modifier.fillMaxSize(),
+    ) {
+      when (val st = painter.state) {
+        is AsyncImagePainter.State.Loading -> {
+          Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+            Text("Loading image…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+        is AsyncImagePainter.State.Error -> {
+          Column(
+            modifier = Modifier.padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            Icon(Icons.Rounded.BrokenImage, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+            Text(
+              text = "Image failed: ${st.result.throwable.message ?: "unknown"}",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(onClick = { reloadKey++ }) {
+              Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("Retry")
+            }
+          }
+        }
+        else -> {
+          SubcomposeAsyncImageContent()
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun ImageLightboxDialog(
+  attachment: ChatMediaAttachment,
+  onDismiss: () -> Unit,
+) {
+  var scale by remember { mutableFloatStateOf(1f) }
+  var offset by remember { mutableStateOf(Offset.Zero) }
+  val clipboard = LocalClipboardManager.current
+
+  Dialog(
+    onDismissRequest = onDismiss,
+    properties = DialogProperties(usePlatformDefaultWidth = false),
+  ) {
+    BackHandler(onBack = onDismiss)
+    Box(
+      modifier = Modifier
+        .fillMaxSize()
+        .background(Color.Black.copy(alpha = 0.94f)),
+    ) {
+      SubcomposeAsyncImage(
+        model = attachment.url,
+        contentDescription = attachment.title ?: "Full screen generated image",
+        contentScale = ContentScale.Fit,
+        modifier = Modifier
+          .fillMaxSize()
+          .pointerInput(Unit) {
+            detectTransformGestures { _, pan, zoom, _ ->
+              scale = (scale * zoom).coerceIn(1f, 5f)
+              offset = if (scale == 1f) Offset.Zero else offset + pan
+            }
+          }
+          .graphicsLayer(
+            scaleX = scale,
+            scaleY = scale,
+            translationX = offset.x,
+            translationY = offset.y,
+          ),
+      )
+
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .align(Alignment.TopCenter)
+          .padding(16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
         Text(
-          text = uiState.workspaceError ?: uiState.vmStatusMessage,
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurface,
+          text = attachment.title ?: "Generated Image",
+          color = Color.White,
+          style = MaterialTheme.typography.titleMedium,
           modifier = Modifier.weight(1f),
         )
-      }
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (uiState.vmPhase != VmConnectionPhase.CONNECTING && uiState.vmPhase != VmConnectionPhase.WAKING) {
-          Button(
-            onClick = onReconnect,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-          ) {
-            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Reconnect VM", style = MaterialTheme.typography.labelMedium)
-          }
+        IconButton(onClick = { clipboard.setText(AnnotatedString(attachment.url)) }) {
+          Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy image URL", tint = Color.White)
         }
-        OutlinedButton(
-          onClick = onOpenInspector,
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-          Text("API Inspector", style = MaterialTheme.typography.labelMedium)
-        }
-        OutlinedButton(
-          onClick = {
-            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val log =
-              buildString {
-                appendLine("MUSE VM STATUS REPORT")
-                appendLine("Phase: ${uiState.vmPhase}")
-                appendLine("Message: ${uiState.vmStatusMessage}")
-                appendLine("Error: ${uiState.workspaceError ?: "None"}")
-                appendLine("Active VM: ${uiState.overview.vmId}")
-                appendLine("Agent: ${uiState.overview.agentName}")
-                appendLine("Session: ${uiState.activeSessionId ?: "main"}")
-              }
-            cm.setPrimaryClip(ClipData.newPlainText("VM Status Report", log))
-            Toast.makeText(context, "Full diagnostic log copied to clipboard", Toast.LENGTH_SHORT).show()
-          },
-          contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-        ) {
-          Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-          Spacer(Modifier.width(4.dp))
-          Text("Copy Log", style = MaterialTheme.typography.labelMedium)
-        }
-        if (!uiState.workspaceError.isNullOrBlank()) {
-          TextButton(onClick = onDismissError) {
-            Text("Dismiss", style = MaterialTheme.typography.labelMedium)
-          }
+        IconButton(onClick = onDismiss) {
+          Icon(Icons.Rounded.Close, contentDescription = "Close lightbox", tint = Color.White)
         }
       }
     }

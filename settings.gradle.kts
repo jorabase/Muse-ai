@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Muse Auth"
+rootProject.name = "Muse"
 
 include(":app")

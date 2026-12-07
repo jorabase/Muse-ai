@@ -1,6 +1,6 @@
 {
-  "name": "Muse Auth",
-  "description": "Real-time Muse.ai & Meta OIDC authentication client with persistent cookie jar and live HTTP API inspector.",
+  "name": "Muse",
+  "description": "Muse Android client rebuilt from official blueprint: Native & Web Auth, Noise XX Confidential VM Gateway, Chat with generated media, Voice ASR, Spaces, Tasks, Browser, Connectors & Live Inspector.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

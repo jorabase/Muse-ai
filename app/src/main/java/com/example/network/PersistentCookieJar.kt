@@ -145,6 +145,19 @@ class PersistentCookieJar(context: Context) : CookieJar {
     }
   }
 
+  fun hasMuseSessionCookie(): Boolean {
+    return getAllCookiesSnapshot().any { c ->
+      !c.isExpired &&
+        (c.domain.contains("muse.ai", ignoreCase = true) ||
+          c.domain.contains("meta.com", ignoreCase = true) ||
+          c.domain.contains("meta.ai", ignoreCase = true)) &&
+        (c.name.equals("c_user", ignoreCase = true) ||
+          c.name.equals("abra_sess", ignoreCase = true) ||
+          c.name.equals("hatch_session", ignoreCase = true) ||
+          (c.name.contains("session", ignoreCase = true) && !c.name.contains("csrf", ignoreCase = true)))
+    }
+  }
+
   fun clearAll() {
     synchronized(lock) {
       cookieMap.clear()
