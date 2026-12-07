@@ -59,6 +59,7 @@ data class AuthUiState(
   val currentStep: NativeLoginStep = NativeLoginStep.START,
   val transportMode: AuthTransportMode = AuthTransportMode.NATIVE_HATCH,
   val contactInputType: ContactInputType = ContactInputType.EMAIL,
+  val smartContactInput: String = "",
   val emailInput: String = "",
   val phoneInput: String = "",
   val countryOption: CountryOption = SUPPORTED_COUNTRIES.first(),
@@ -68,7 +69,7 @@ data class AuthUiState(
   val firstNameInput: String = "",
   val lastNameInput: String = "",
   val dobInput: String = "",
-  val tosAccepted: Boolean = false,
+  val tosAccepted: Boolean = true,
   val tosVersion: String = "v1",
   val tosSummary: String = "By continuing, you agree to the Meta AI / Muse Terms of Service and Privacy Policy.",
   val rememberDevice: Boolean = true,
@@ -92,10 +93,25 @@ data class AuthUiState(
   val postLoginResults: List<PostLoginCallResult> = emptyList(),
   val persistedSession: AuraPersistedSession = AuraPersistedSession(),
 ) {
+  val isLikelyPhoneInput: Boolean
+    get() {
+      val trimmed = smartContactInput.trim()
+      if (trimmed.isEmpty() || trimmed.contains("@") || trimmed.any { it.isLetter() }) return false
+      return trimmed.any { it.isDigit() }
+    }
+
   val effectiveContactPoint: String
-    get() = when (contactInputType) {
-      ContactInputType.EMAIL -> emailInput.trim()
-      ContactInputType.PHONE -> {
+    get() = when {
+      smartContactInput.isNotBlank() -> {
+        val raw = smartContactInput.trim()
+        if (isLikelyPhoneInput) {
+          if (raw.startsWith("+")) raw else "${countryOption.dialCode}${raw.filter { it.isDigit() }}"
+        } else {
+          raw
+        }
+      }
+      contactInputType == ContactInputType.EMAIL -> emailInput.trim()
+      else -> {
         val raw = phoneInput.trim()
         if (raw.startsWith("+")) raw else "${countryOption.dialCode}$raw"
       }
@@ -227,8 +243,19 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
     _uiState.update { it.copy(contactInputType = type, errorMessage = null) }
   }
 
-  fun onEmailChanged(v: String) = _uiState.update { it.copy(emailInput = v, errorMessage = null) }
-  fun onPhoneChanged(v: String) = _uiState.update { it.copy(phoneInput = v, errorMessage = null) }
+  fun onSmartContactChanged(v: String) = _uiState.update {
+    val isPhone = v.trim().isNotEmpty() && !v.contains("@") && v.none { ch -> ch.isLetter() } && v.any { ch -> ch.isDigit() }
+    it.copy(
+      smartContactInput = v,
+      contactInputType = if (isPhone) ContactInputType.PHONE else ContactInputType.EMAIL,
+      emailInput = if (isPhone) it.emailInput else v,
+      phoneInput = if (isPhone) v else it.phoneInput,
+      errorMessage = null,
+    )
+  }
+
+  fun onEmailChanged(v: String) = _uiState.update { it.copy(emailInput = v, smartContactInput = v, errorMessage = null) }
+  fun onPhoneChanged(v: String) = _uiState.update { it.copy(phoneInput = v, smartContactInput = v, errorMessage = null) }
   fun onCountrySelected(c: CountryOption) = _uiState.update { it.copy(countryOption = c) }
   fun onOtpChanged(v: String) = _uiState.update { it.copy(otpInput = v.filter { ch -> ch.isDigit() || ch == '-' }.take(8), errorMessage = null) }
   fun onPasswordChanged(v: String) = _uiState.update { it.copy(passwordInput = v, errorMessage = null) }

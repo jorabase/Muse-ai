@@ -38,7 +38,23 @@ data class AuraPersistedSession(
   val retryAfterMs: Long = 0L,
   val statefulSharingEnabled: Boolean = false,
   val themeMode: String = "system",
+  val chatThemeKey: String = "default",
+  val avatarSizeLabel: String = "Extra large",
+  val avatarBackgroundLabel: String = "System",
+  val selectedVoiceName: String = "Placid Dock",
+  val liveAvatarEnabled: Boolean = true,
+  val backgroundConversationsEnabled: Boolean = true,
   val voiceAutoSpeak: Boolean = true,
+  val allowNotifications: Boolean = true,
+  val appLockRequired: Boolean = false,
+  val helpImproveAiModels: Boolean = true,
+  val allowCommunityDevices: Boolean = false,
+  val connectorDefaultPolicy: String = "ask_some",
+  val webAccessDefaultPolicy: String = "ask_some",
+  val feedPromptInstruction: String = "Make me a feed about my interests. Keep the tone clear and direct. Ensure it is quick to skim. Try to avoid clickbait.",
+  val feedPromptDismissed: Boolean = false,
+  val savedCredentialsJson: String = "[]",
+  val travelerDetailsJson: String = "",
 ) {
   val isAuthenticated: Boolean
     get() = frlAccessToken.isNotBlank() || abraAccessToken.isNotBlank() || frlAccountId.isNotBlank()
@@ -46,7 +62,7 @@ data class AuraPersistedSession(
 
 /**
  * Jetpack DataStore persistence matching `AuraPersistedSessionBinding` and `HatchGatewayPrefsStore`
- * from the Muse APK blueprint.
+ * from the Muse APK blueprint + Appearance / Voice / Permissions / Credentials preferences.
  */
 class AuraSessionStore(context: Context) {
   private val appContext = context.applicationContext
@@ -74,7 +90,24 @@ class AuraSessionStore(context: Context) {
         retryAfterMs = prefs[KEY_RETRY_AFTER_MS] ?: 0L,
         statefulSharingEnabled = prefs[KEY_STATEFUL_SHARING] ?: false,
         themeMode = prefs[KEY_THEME_MODE] ?: "system",
+        chatThemeKey = prefs[KEY_CHAT_THEME] ?: "default",
+        avatarSizeLabel = prefs[KEY_AVATAR_SIZE] ?: "Extra large",
+        avatarBackgroundLabel = prefs[KEY_AVATAR_BG] ?: "System",
+        selectedVoiceName = prefs[KEY_VOICE_NAME] ?: "Placid Dock",
+        liveAvatarEnabled = prefs[KEY_LIVE_AVATAR] ?: true,
+        backgroundConversationsEnabled = prefs[KEY_BG_CONVERSATIONS] ?: true,
         voiceAutoSpeak = prefs[KEY_VOICE_AUTO_SPEAK] ?: true,
+        allowNotifications = prefs[KEY_ALLOW_NOTIFICATIONS] ?: true,
+        appLockRequired = prefs[KEY_APP_LOCK] ?: false,
+        helpImproveAiModels = prefs[KEY_HELP_IMPROVE_AI] ?: true,
+        allowCommunityDevices = prefs[KEY_COMMUNITY_DEVICES] ?: false,
+        connectorDefaultPolicy = prefs[KEY_CONNECTOR_DEFAULT] ?: "ask_some",
+        webAccessDefaultPolicy = prefs[KEY_WEB_ACCESS_DEFAULT] ?: "ask_some",
+        feedPromptInstruction = prefs[KEY_FEED_PROMPT]
+          ?: "Make me a feed about my interests. Keep the tone clear and direct. Ensure it is quick to skim. Try to avoid clickbait.",
+        feedPromptDismissed = prefs[KEY_FEED_PROMPT_DISMISSED] ?: false,
+        savedCredentialsJson = prefs[KEY_SAVED_CREDENTIALS_JSON] ?: "[]",
+        travelerDetailsJson = prefs[KEY_TRAVELER_DETAILS_JSON] ?: "",
       )
     }
 
@@ -132,20 +165,33 @@ class AuraSessionStore(context: Context) {
     }
   }
 
-  suspend fun saveStatefulSharing(enabled: Boolean) {
-    dataStore.edit { prefs -> prefs[KEY_STATEFUL_SHARING] = enabled }
+  suspend fun saveStatefulSharing(enabled: Boolean) = editBool(KEY_STATEFUL_SHARING, enabled)
+  suspend fun saveThemeMode(mode: String) = editString(KEY_THEME_MODE, mode)
+  suspend fun saveChatThemeKey(key: String) = editString(KEY_CHAT_THEME, key)
+  suspend fun saveAvatarSizeLabel(size: String) = editString(KEY_AVATAR_SIZE, size)
+  suspend fun saveAvatarBackgroundLabel(bg: String) = editString(KEY_AVATAR_BG, bg)
+  suspend fun saveSelectedVoiceName(name: String) = editString(KEY_VOICE_NAME, name)
+  suspend fun saveLiveAvatarEnabled(enabled: Boolean) = editBool(KEY_LIVE_AVATAR, enabled)
+  suspend fun saveBackgroundConversations(enabled: Boolean) = editBool(KEY_BG_CONVERSATIONS, enabled)
+  suspend fun saveVoiceAutoSpeak(enabled: Boolean) = editBool(KEY_VOICE_AUTO_SPEAK, enabled)
+  suspend fun saveAllowNotifications(enabled: Boolean) = editBool(KEY_ALLOW_NOTIFICATIONS, enabled)
+  suspend fun saveAppLockRequired(enabled: Boolean) = editBool(KEY_APP_LOCK, enabled)
+  suspend fun saveHelpImproveAi(enabled: Boolean) = editBool(KEY_HELP_IMPROVE_AI, enabled)
+  suspend fun saveAllowCommunityDevices(enabled: Boolean) = editBool(KEY_COMMUNITY_DEVICES, enabled)
+  suspend fun saveConnectorDefaultPolicy(policy: String) = editString(KEY_CONNECTOR_DEFAULT, policy)
+  suspend fun saveWebAccessDefaultPolicy(policy: String) = editString(KEY_WEB_ACCESS_DEFAULT, policy)
+  suspend fun saveFeedPromptInstruction(prompt: String) = editString(KEY_FEED_PROMPT, prompt)
+  suspend fun saveFeedPromptDismissed(dismissed: Boolean) = editBool(KEY_FEED_PROMPT_DISMISSED, dismissed)
+  suspend fun saveSavedCredentialsJson(json: String) = editString(KEY_SAVED_CREDENTIALS_JSON, json)
+  suspend fun saveTravelerDetailsJson(json: String) = editString(KEY_TRAVELER_DETAILS_JSON, json)
+  suspend fun setAuthChannel(channel: String) = editString(KEY_AUTH_CHANNEL, channel)
+
+  private suspend fun editString(key: Preferences.Key<String>, value: String) {
+    dataStore.edit { it[key] = value }
   }
 
-  suspend fun saveThemeMode(mode: String) {
-    dataStore.edit { prefs -> prefs[KEY_THEME_MODE] = mode }
-  }
-
-  suspend fun saveVoiceAutoSpeak(enabled: Boolean) {
-    dataStore.edit { prefs -> prefs[KEY_VOICE_AUTO_SPEAK] = enabled }
-  }
-
-  suspend fun setAuthChannel(channel: String) {
-    dataStore.edit { prefs -> prefs[KEY_AUTH_CHANNEL] = channel }
+  private suspend fun editBool(key: Preferences.Key<Boolean>, value: Boolean) {
+    dataStore.edit { it[key] = value }
   }
 
   suspend fun clearAuthSession() {
@@ -185,6 +231,22 @@ class AuraSessionStore(context: Context) {
     private val KEY_RETRY_AFTER_MS = longPreferencesKey("retry_after_ms")
     private val KEY_STATEFUL_SHARING = booleanPreferencesKey("stateful_sharing_enabled")
     private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+    private val KEY_CHAT_THEME = stringPreferencesKey("chat_theme_key")
+    private val KEY_AVATAR_SIZE = stringPreferencesKey("avatar_size_label")
+    private val KEY_AVATAR_BG = stringPreferencesKey("avatar_bg_label")
+    private val KEY_VOICE_NAME = stringPreferencesKey("selected_voice_name")
+    private val KEY_LIVE_AVATAR = booleanPreferencesKey("live_avatar_enabled")
+    private val KEY_BG_CONVERSATIONS = booleanPreferencesKey("bg_conversations_enabled")
     private val KEY_VOICE_AUTO_SPEAK = booleanPreferencesKey("voice_auto_speak")
+    private val KEY_ALLOW_NOTIFICATIONS = booleanPreferencesKey("allow_notifications")
+    private val KEY_APP_LOCK = booleanPreferencesKey("app_lock_required")
+    private val KEY_HELP_IMPROVE_AI = booleanPreferencesKey("help_improve_ai")
+    private val KEY_COMMUNITY_DEVICES = booleanPreferencesKey("allow_community_devices")
+    private val KEY_CONNECTOR_DEFAULT = stringPreferencesKey("connector_default_policy")
+    private val KEY_WEB_ACCESS_DEFAULT = stringPreferencesKey("web_access_default_policy")
+    private val KEY_FEED_PROMPT = stringPreferencesKey("feed_prompt_instruction")
+    private val KEY_FEED_PROMPT_DISMISSED = booleanPreferencesKey("feed_prompt_dismissed")
+    private val KEY_SAVED_CREDENTIALS_JSON = stringPreferencesKey("saved_credentials_json")
+    private val KEY_TRAVELER_DETAILS_JSON = stringPreferencesKey("traveler_details_json")
   }
 }

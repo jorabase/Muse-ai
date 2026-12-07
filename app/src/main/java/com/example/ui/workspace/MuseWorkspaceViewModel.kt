@@ -29,8 +29,11 @@ import com.example.network.workspace.MuseWorkspaceRepository
 import com.example.network.workspace.PendingPhotoAttachment
 import com.example.network.workspace.ScheduledTaskItem
 import com.example.network.workspace.SectionLoadState
+import com.example.network.workspace.SettingsSubScreen
 import com.example.network.workspace.SpaceItem
+import com.example.network.workspace.StoredCredentialEntry
 import com.example.network.workspace.TokenUsageInfo
+import com.example.network.workspace.TravelerProfileData
 import com.example.network.workspace.VmFileEntry
 import com.example.network.workspace.WorkspaceTab
 import java.util.UUID
@@ -41,9 +44,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.encodeToString
 
 data class MuseWorkspaceUiState(
   val selectedTab: WorkspaceTab = WorkspaceTab.MAIN_CHAT,
+  val settingsSubScreen: SettingsSubScreen = SettingsSubScreen.ROOT,
+  val activeProfileTab: Int = 0, // 0=Activity, 1=Approvals, 2=Browser, 3=Identity, 4=Email
   val sessionViewMode: String = "active", // "active" | "archived"
   val searchQuery: String = "",
   val sessions: List<ChatSessionSummary> = emptyList(),
@@ -75,16 +82,42 @@ data class MuseWorkspaceUiState(
   val approvalsState: SectionLoadState<List<ApprovalItem>> = SectionLoadState.Idle,
   val connectorsState: SectionLoadState<List<ConnectorItem>> = SectionLoadState.Idle,
   val channelsState: SectionLoadState<List<ChannelStatusItem>> = SectionLoadState.Idle,
+  val selectedConnector: ConnectorItem? = null,
+  val connectorPermissionsMap: Map<String, Map<String, String>> = emptyMap(),
   val accountOverview: SectionLoadState<MuseAccountOverview> = SectionLoadState.Idle,
   val inviteInfo: InviteInfo? = null,
+  val inviteSheetVisible: Boolean = false,
   val tokenUsage: TokenUsageInfo? = null,
   val lastGraphQlResponse: GraphQLResponse? = null,
   val browserUrl: String = "https://muse.ai",
+  val activeCloudBrowserUrl: String? = null,
+  val isUserInBrowserControl: Boolean = false,
+  val voicePiPActive: Boolean = false,
+  val voiceCaptionsEnabled: Boolean = true,
+  val soulContent: String? = null,
+  val memoryContent: String? = null,
+  val isLoadingIdentityDocs: Boolean = false,
   val themeMode: String = "system",
+  val chatThemeKey: String = "default",
+  val avatarSizeLabel: String = "Extra large",
+  val avatarBackgroundLabel: String = "System",
+  val selectedVoiceName: String = "Placid Dock",
+  val liveAvatarEnabled: Boolean = true,
+  val backgroundConversationsEnabled: Boolean = true,
   val voiceAutoSpeak: Boolean = true,
+  val allowNotifications: Boolean = true,
+  val appLockRequired: Boolean = false,
+  val helpImproveAiModels: Boolean = true,
+  val allowCommunityDevices: Boolean = false,
+  val connectorDefaultPolicy: String = "ask_some",
+  val webAccessDefaultPolicy: String = "ask_some",
+  val feedPromptInstruction: String = "Make me a feed about my interests. Keep the tone clear and direct. Ensure it is quick to skim. Try to avoid clickbait.",
+  val feedPromptDismissed: Boolean = false,
+  val savedCredentials: List<StoredCredentialEntry> = emptyList(),
+  val travelerProfile: TravelerProfileData = TravelerProfileData(),
 ) {
   val activeSessionTitle: String
-    get() = (sessions + archivedSessions).firstOrNull { it.id == activeSessionId }?.title ?: "Muse Chat"
+    get() = (sessions + archivedSessions).firstOrNull { it.id == activeSessionId }?.title ?: "Muse"
 
   val visibleSessions: List<ChatSessionSummary>
     get() {
@@ -95,6 +128,23 @@ data class MuseWorkspaceUiState(
         it.title.lowercase().contains(q) || it.snippet.lowercase().contains(q)
       }
     }
+
+  val isRootTab: Boolean
+    get() = selectedTab in ROOT_TABS &&
+      activeCloudBrowserUrl == null &&
+      selectedTab != WorkspaceTab.VOICE_CALL &&
+      selectedTab != WorkspaceTab.MUSE_PROFILE &&
+      selectedTab != WorkspaceTab.SETTINGS
+
+  companion object {
+    val ROOT_TABS = listOf(
+      WorkspaceTab.MAIN_CHAT,
+      WorkspaceTab.FEED,
+      WorkspaceTab.IDEAS,
+      WorkspaceTab.GOALS,
+      WorkspaceTab.LIBRARY,
+    )
+  }
 }
 
 class MuseWorkspaceViewModel(
@@ -123,10 +173,42 @@ class MuseWorkspaceViewModel(
     }
     viewModelScope.launch {
       authRepository.persistedSessionFlow.collect { persisted ->
+        val creds = runCatching {
+          authRepository.jsonCodec.decodeFromString(
+            ListSerializer(StoredCredentialEntry.serializer()),
+            persisted.savedCredentialsJson,
+          )
+        }.getOrDefault(emptyList())
+        val traveler = if (persisted.travelerDetailsJson.isNotBlank()) {
+          runCatching {
+            authRepository.jsonCodec.decodeFromString(
+              TravelerProfileData.serializer(),
+              persisted.travelerDetailsJson,
+            )
+          }.getOrDefault(TravelerProfileData())
+        } else {
+          TravelerProfileData()
+        }
         _uiState.update {
           it.copy(
             themeMode = persisted.themeMode,
+            chatThemeKey = persisted.chatThemeKey,
+            avatarSizeLabel = persisted.avatarSizeLabel,
+            avatarBackgroundLabel = persisted.avatarBackgroundLabel,
+            selectedVoiceName = persisted.selectedVoiceName,
+            liveAvatarEnabled = persisted.liveAvatarEnabled,
+            backgroundConversationsEnabled = persisted.backgroundConversationsEnabled,
             voiceAutoSpeak = persisted.voiceAutoSpeak,
+            allowNotifications = persisted.allowNotifications,
+            appLockRequired = persisted.appLockRequired,
+            helpImproveAiModels = persisted.helpImproveAiModels,
+            allowCommunityDevices = persisted.allowCommunityDevices,
+            connectorDefaultPolicy = persisted.connectorDefaultPolicy,
+            webAccessDefaultPolicy = persisted.webAccessDefaultPolicy,
+            feedPromptInstruction = persisted.feedPromptInstruction,
+            feedPromptDismissed = persisted.feedPromptDismissed,
+            savedCredentials = creds,
+            travelerProfile = traveler,
           )
         }
       }
@@ -160,6 +242,7 @@ class MuseWorkspaceViewModel(
           loadMessagesForSession(chosenId)
         }
         launch { refreshTokenUsage() }
+        launch { runCatching { repository.fetchSpaces() }.onSuccess { sp -> _uiState.update { it.copy(spacesState = SectionLoadState.Ready(sp)) } } }
       } catch (t: Throwable) {
         _uiState.update {
           it.copy(
@@ -243,7 +326,7 @@ class MuseWorkspaceViewModel(
       }
       runCatching { repository.startNewSession() }
         .onSuccess { newId ->
-          val summary = ChatSessionSummary(id = newId, title = "New Muse Chat", updatedAtMs = System.currentTimeMillis())
+          val summary = ChatSessionSummary(id = newId, title = "New conversation", updatedAtMs = System.currentTimeMillis())
           _uiState.update {
             it.copy(
               activeSessionId = newId,
@@ -348,7 +431,7 @@ class MuseWorkspaceViewModel(
     viewModelScope.launch(Dispatchers.IO) {
       val cr = application.contentResolver
       val mime = cr.getType(uri) ?: "image/jpeg"
-      var name = "photo_${System.currentTimeMillis()}.jpg"
+      var name = "attachment_${System.currentTimeMillis()}"
       var size = 0
       cr.query(uri, null, null, null, null)?.use { cursor ->
         if (cursor.moveToFirst()) {
@@ -360,6 +443,20 @@ class MuseWorkspaceViewModel(
       }
       val attachment = PendingPhotoAttachment(uri, name, mime, size)
       _uiState.update { it.copy(pendingPhotos = it.pendingPhotos + attachment) }
+    }
+  }
+
+  fun addCapturedBitmap(bitmap: android.graphics.Bitmap) {
+    viewModelScope.launch(Dispatchers.IO) {
+      runCatching {
+        val cacheFile = java.io.File(application.cacheDir, "camera_capture_${System.currentTimeMillis()}.jpg")
+        cacheFile.outputStream().use { out ->
+          bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+        }
+        val uri = Uri.fromFile(cacheFile)
+        val attachment = PendingPhotoAttachment(uri, cacheFile.name, "image/jpeg", cacheFile.length().toInt())
+        _uiState.update { it.copy(pendingPhotos = it.pendingPhotos + attachment) }
+      }
     }
   }
 
@@ -376,7 +473,7 @@ class MuseWorkspaceViewModel(
     val userMsg = ChatMessageItem(
       id = "local_user_${UUID.randomUUID()}",
       role = ChatRole.USER,
-      text = text.ifBlank { "Attached ${photos.size} image(s)" },
+      text = text.ifBlank { "Attached ${photos.size} file(s)" },
       attachments = photos.map {
         ChatMediaAttachment(url = it.uri.toString(), mimeType = it.mimeType, title = it.displayName)
       },
@@ -399,7 +496,7 @@ class MuseWorkspaceViewModel(
       try {
         val result = repository.sendMessageAndCollectReply(
           sessionId = state.activeSessionId,
-          promptText = text.ifBlank { "Analyze the attached image(s)." },
+          promptText = text.ifBlank { "Analyze the attached file(s)." },
           photoAttachments = photos,
           onStreamingUpdate = { partialText, partialMedia ->
             _uiState.update {
@@ -475,7 +572,39 @@ class MuseWorkspaceViewModel(
     }
   }
 
-  // ==================== VOICE CALL ====================
+  // ==================== VOICE CALL & LIVE AVATAR OVERLAY ====================
+
+  fun openVoiceCall(startImmediately: Boolean = false) {
+    _uiState.update {
+      it.copy(
+        selectedTab = WorkspaceTab.VOICE_CALL,
+        voicePiPActive = false,
+      )
+    }
+    if (startImmediately) {
+      startVoiceCall()
+    }
+  }
+
+  fun minimizeVoiceCallToPiP() {
+    val isLive = voiceConnectionState.value is VoiceCallConnectionState.Live ||
+      voiceConnectionState.value is VoiceCallConnectionState.Connecting
+    _uiState.update {
+      it.copy(
+        selectedTab = WorkspaceTab.MAIN_CHAT,
+        voicePiPActive = isLive,
+      )
+    }
+  }
+
+  fun expandVoiceFromPiP() {
+    _uiState.update {
+      it.copy(
+        selectedTab = WorkspaceTab.VOICE_CALL,
+        voicePiPActive = false,
+      )
+    }
+  }
 
   fun startVoiceCall() {
     voiceClient.startDuplexSession(viewModelScope) { finalTranscript ->
@@ -485,28 +614,180 @@ class MuseWorkspaceViewModel(
     }
   }
 
-  fun stopVoiceCall() = voiceClient.stopSession()
+  fun stopVoiceCall() {
+    voiceClient.stopSession()
+    _uiState.update {
+      it.copy(
+        voicePiPActive = false,
+        selectedTab = if (it.selectedTab == WorkspaceTab.VOICE_CALL) WorkspaceTab.MAIN_CHAT else it.selectedTab,
+      )
+    }
+  }
+
   fun toggleVoiceMute() = voiceClient.setMuted(!voiceClient.isMuted.value)
+  fun toggleVoiceCaptions() = _uiState.update { it.copy(voiceCaptionsEnabled = !it.voiceCaptionsEnabled) }
   fun setVoiceAutoSpeak(enabled: Boolean) {
     viewModelScope.launch { authRepository.sessionStore.saveVoiceAutoSpeak(enabled) }
   }
 
-  // ==================== TABS & SUB-FEATURES ====================
+  // ==================== CLOUD BROWSER OVERLAY & PROFILE ====================
+
+  fun openCloudBrowser(url: String) {
+    val normalized = if (url.startsWith("http")) url else "https://$url"
+    _uiState.update {
+      it.copy(
+        browserUrl = normalized,
+        activeCloudBrowserUrl = normalized,
+        isUserInBrowserControl = false,
+      )
+    }
+  }
+
+  fun closeCloudBrowser() {
+    _uiState.update { it.copy(activeCloudBrowserUrl = null, isUserInBrowserControl = false) }
+  }
+
+  fun toggleBrowserControl() {
+    _uiState.update { it.copy(isUserInBrowserControl = !it.isUserInBrowserControl) }
+  }
+
+  fun openProfile(initialTab: Int = 0) {
+    _uiState.update { it.copy(selectedTab = WorkspaceTab.MUSE_PROFILE, activeProfileTab = initialTab) }
+    refreshTasksAndApprovals()
+    loadIdentityDocs()
+  }
+
+  fun selectProfileTab(index: Int) {
+    _uiState.update { it.copy(activeProfileTab = index) }
+    when (index) {
+      0, 1 -> refreshTasksAndApprovals()
+      3 -> loadIdentityDocs()
+    }
+  }
+
+  fun loadIdentityDocs() {
+    if (_uiState.value.isLoadingIdentityDocs) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isLoadingIdentityDocs = true) }
+      val soul = runCatching { repository.readVmFileText("SOUL.md") }.getOrNull()
+      val memory = runCatching { repository.readVmFileText("MEMORY.md") }.getOrNull()
+      _uiState.update {
+        it.copy(
+          isLoadingIdentityDocs = false,
+          soulContent = soul,
+          memoryContent = memory,
+        )
+      }
+    }
+  }
+
+  fun saveIdentityDoc(path: String, content: String) {
+    viewModelScope.launch {
+      runCatching { repository.writeVmFileText(path, content) }
+        .onSuccess {
+          if (path.contains("SOUL", true)) {
+            _uiState.update { it.copy(soulContent = content) }
+          } else {
+            _uiState.update { it.copy(memoryContent = content) }
+          }
+        }
+        .onFailure { t -> _uiState.update { it.copy(workspaceError = t.message) } }
+    }
+  }
+
+  // ==================== INVITE SHEET ====================
+
+  fun openInviteSheet() {
+    _uiState.update { it.copy(inviteSheetVisible = true) }
+    viewModelScope.launch {
+      runCatching { repository.fetchInviteInfo() }.onSuccess { inv ->
+        _uiState.update { it.copy(inviteInfo = inv) }
+      }
+    }
+  }
+
+  fun closeInviteSheet() = _uiState.update { it.copy(inviteSheetVisible = false) }
+
+  // ==================== NAVIGATION & TABS ====================
 
   fun selectTab(tab: WorkspaceTab) {
-    _uiState.update { it.copy(selectedTab = tab, workspaceError = null) }
+    _uiState.update {
+      it.copy(
+        selectedTab = tab,
+        settingsSubScreen = if (tab == WorkspaceTab.SETTINGS) SettingsSubScreen.ROOT else it.settingsSubScreen,
+        workspaceError = null,
+      )
+    }
     when (tab) {
       WorkspaceTab.FEED -> if (_uiState.value.feedState is SectionLoadState.Idle) refreshFeed()
       WorkspaceTab.IDEAS -> if (_uiState.value.ideasState is SectionLoadState.Idle) refreshIdeas()
       WorkspaceTab.GOALS -> if (_uiState.value.goalsState is SectionLoadState.Idle) refreshGoals()
+      WorkspaceTab.LIBRARY -> {
+        if (_uiState.value.spacesState is SectionLoadState.Idle) refreshSpaces()
+        if (_uiState.value.filesState is SectionLoadState.Idle) refreshFiles()
+      }
       WorkspaceTab.SPACES -> if (_uiState.value.spacesState is SectionLoadState.Idle) refreshSpaces()
       WorkspaceTab.BROWSER_FILES -> if (_uiState.value.filesState is SectionLoadState.Idle) refreshFiles()
+      WorkspaceTab.MUSE_PROFILE -> {
+        refreshTasksAndApprovals()
+        loadIdentityDocs()
+      }
       WorkspaceTab.TASKS_APPROVALS -> refreshTasksAndApprovals()
       WorkspaceTab.CONNECTORS -> refreshConnectorsAndChannels()
       WorkspaceTab.SETTINGS -> refreshSettingsData()
       else -> Unit
     }
   }
+
+  fun openSettings(subScreen: SettingsSubScreen = SettingsSubScreen.ROOT) {
+    _uiState.update {
+      it.copy(selectedTab = WorkspaceTab.SETTINGS, settingsSubScreen = subScreen, workspaceError = null)
+    }
+    refreshSettingsData()
+    if (subScreen == SettingsSubScreen.CONNECTORS || subScreen == SettingsSubScreen.MESSAGING_CHANNELS) {
+      refreshConnectorsAndChannels()
+    }
+  }
+
+  fun navigateSettingsBack(): Boolean {
+    val state = _uiState.value
+    if (state.selectedTab != WorkspaceTab.SETTINGS) return false
+    val prev = when (state.settingsSubScreen) {
+      SettingsSubScreen.ROOT -> {
+        _uiState.update { it.copy(selectedTab = WorkspaceTab.MAIN_CHAT) }
+        return true
+      }
+      SettingsSubScreen.CONNECTOR_DETAIL -> SettingsSubScreen.CONNECTORS
+      SettingsSubScreen.TRAVELER_DETAILS -> SettingsSubScreen.CREDENTIALS_STORE
+      SettingsSubScreen.DEVICE_DETAIL -> SettingsSubScreen.DEVICES
+      SettingsSubScreen.VOICE_PICKER -> SettingsSubScreen.VOICE_AVATAR
+      else -> SettingsSubScreen.ROOT
+    }
+    _uiState.update { it.copy(settingsSubScreen = prev) }
+    return true
+  }
+
+  fun openConnectorDetail(connector: ConnectorItem) {
+    _uiState.update {
+      it.copy(
+        selectedConnector = connector,
+        selectedTab = WorkspaceTab.SETTINGS,
+        settingsSubScreen = SettingsSubScreen.CONNECTOR_DETAIL,
+      )
+    }
+  }
+
+  fun setConnectorPermission(connectorId: String, permissionKey: String, level: String) {
+    _uiState.update { st ->
+      val currentMap = st.connectorPermissionsMap.toMutableMap()
+      val inner = (currentMap[connectorId] ?: emptyMap()).toMutableMap()
+      inner[permissionKey] = level
+      currentMap[connectorId] = inner
+      st.copy(connectorPermissionsMap = currentMap)
+    }
+  }
+
+  // ==================== FEED, IDEAS, GOALS, SPACES, FILES ====================
 
   fun refreshFeed() = loadSection({ _uiState.update { s -> s.copy(feedState = it) } }) { repository.fetchFeed() }
   fun reactFeed(id: String, reaction: String) {
@@ -525,6 +806,14 @@ class MuseWorkspaceViewModel(
       runCatching { repository.regenerateFeed() }
       refreshFeed()
     }
+  }
+
+  fun saveFeedPromptInstruction(prompt: String) {
+    viewModelScope.launch { authRepository.sessionStore.saveFeedPromptInstruction(prompt) }
+  }
+
+  fun dismissFeedPromptCard(dismissed: Boolean = true) {
+    viewModelScope.launch { authRepository.sessionStore.saveFeedPromptDismissed(dismissed) }
   }
 
   fun refreshIdeas() = loadSection({ _uiState.update { s -> s.copy(ideasState = it) } }) { repository.fetchIdeas() }
@@ -657,8 +946,106 @@ class MuseWorkspaceViewModel(
     }
   }
 
+  // ==================== PREFERENCE MUTATORS ====================
+
   fun setThemeMode(mode: String) {
     viewModelScope.launch { authRepository.sessionStore.saveThemeMode(mode) }
+  }
+
+  fun setChatThemeKey(key: String) {
+    viewModelScope.launch { authRepository.sessionStore.saveChatThemeKey(key) }
+  }
+
+  fun setAvatarSizeLabel(size: String) {
+    viewModelScope.launch { authRepository.sessionStore.saveAvatarSizeLabel(size) }
+  }
+
+  fun setAvatarBackgroundLabel(bg: String) {
+    viewModelScope.launch { authRepository.sessionStore.saveAvatarBackgroundLabel(bg) }
+  }
+
+  fun setSelectedVoiceName(name: String) {
+    viewModelScope.launch { authRepository.sessionStore.saveSelectedVoiceName(name) }
+  }
+
+  fun setLiveAvatarEnabled(enabled: Boolean) {
+    viewModelScope.launch { authRepository.sessionStore.saveLiveAvatarEnabled(enabled) }
+  }
+
+  fun setBackgroundConversations(enabled: Boolean) {
+    viewModelScope.launch { authRepository.sessionStore.saveBackgroundConversations(enabled) }
+  }
+
+  fun setAllowNotifications(enabled: Boolean) {
+    viewModelScope.launch { authRepository.sessionStore.saveAllowNotifications(enabled) }
+  }
+
+  fun setAppLockRequired(enabled: Boolean) {
+    viewModelScope.launch { authRepository.sessionStore.saveAppLockRequired(enabled) }
+  }
+
+  fun setHelpImproveAiModels(enabled: Boolean) {
+    viewModelScope.launch { authRepository.sessionStore.saveHelpImproveAi(enabled) }
+  }
+
+  fun setAllowCommunityDevices(enabled: Boolean) {
+    viewModelScope.launch { authRepository.sessionStore.saveAllowCommunityDevices(enabled) }
+  }
+
+  fun setConnectorDefaultPolicy(policy: String) {
+    viewModelScope.launch { authRepository.sessionStore.saveConnectorDefaultPolicy(policy) }
+  }
+
+  fun setWebAccessDefaultPolicy(policy: String) {
+    viewModelScope.launch { authRepository.sessionStore.saveWebAccessDefaultPolicy(policy) }
+  }
+
+  fun addCredentialEntry(website: String, username: String, password: String) {
+    viewModelScope.launch {
+      val masked = if (password.isEmpty()) "" else "•".repeat(password.length.coerceIn(6, 12))
+      val next = _uiState.value.savedCredentials + StoredCredentialEntry(
+        website = website.trim(),
+        username = username.trim(),
+        passwordMasked = masked,
+      )
+      val json = authRepository.jsonCodec.encodeToString(ListSerializer(StoredCredentialEntry.serializer()), next)
+      authRepository.sessionStore.saveSavedCredentialsJson(json)
+    }
+  }
+
+  fun deleteCredentialEntry(id: String) {
+    viewModelScope.launch {
+      val next = _uiState.value.savedCredentials.filterNot { it.id == id }
+      val json = authRepository.jsonCodec.encodeToString(ListSerializer(StoredCredentialEntry.serializer()), next)
+      authRepository.sessionStore.saveSavedCredentialsJson(json)
+    }
+  }
+
+  fun saveTravelerDetails(profile: TravelerProfileData) {
+    viewModelScope.launch {
+      val json = authRepository.jsonCodec.encodeToString(TravelerProfileData.serializer(), profile)
+      authRepository.sessionStore.saveTravelerDetailsJson(json)
+    }
+  }
+
+  fun resetMuseData() {
+    viewModelScope.launch {
+      _uiState.value.sessions.forEach { s ->
+        runCatching { repository.deleteSession(s.id) }
+      }
+      authRepository.sessionStore.saveSavedCredentialsJson("[]")
+      authRepository.sessionStore.saveTravelerDetailsJson("")
+      _uiState.update {
+        it.copy(
+          sessions = emptyList(),
+          archivedSessions = emptyList(),
+          activeMessages = emptyList(),
+          activeSessionId = "",
+          settingsSubScreen = SettingsSubScreen.ROOT,
+          selectedTab = WorkspaceTab.MAIN_CHAT,
+        )
+      }
+    }
   }
 
   fun setStatefulSharing(enabled: Boolean) {

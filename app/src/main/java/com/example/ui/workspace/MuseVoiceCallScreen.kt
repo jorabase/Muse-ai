@@ -5,32 +5,38 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CallEnd
-import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.ClosedCaption
+import androidx.compose.material.icons.rounded.ClosedCaptionOff
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -44,25 +50,43 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.R
 import com.example.network.voice.VoiceCallConnectionState
+import com.example.ui.theme.MuseBlue
+import com.example.ui.theme.MuseLiveGreen
+import com.example.ui.theme.MuseRed
 
+/**
+ * Full-screen Live Avatar Voice Call matching Batch 2 Pages 02-12:
+ * - Pure white canvas (dark in dark mode), centered animated Muse portrait
+ * - Top "Muse" pill
+ * - Right vertical 4-button pill (Red CallEnd, Mic, Minimize to PiP, CC Captions toggle)
+ * - Bottom dark bar with drag handle + live CC caption bubble when enabled
+ */
 @Composable
 fun MuseVoiceCallScreen(
   connectionState: VoiceCallConnectionState,
   liveTranscript: String,
   micLevel: Float,
   isMuted: Boolean,
+  captionsEnabled: Boolean,
   autoSpeak: Boolean,
   lastAssistantReply: String?,
   onStartCall: () -> Unit,
   onEndCall: () -> Unit,
+  onMinimizeToPiP: () -> Unit,
   onToggleMute: () -> Unit,
+  onToggleCaptions: () -> Unit,
   onAutoSpeakChange: (Boolean) -> Unit,
 ) {
   val context = LocalContext.current
@@ -78,171 +102,272 @@ fun MuseVoiceCallScreen(
   ) { granted ->
     hasRecordAudioPermission = granted
     permissionDeniedNotice = !granted
-    if (granted) {
-      onStartCall()
-    }
+    if (granted) onStartCall()
   }
 
+  val isLive = connectionState is VoiceCallConnectionState.Live
+  val isConnecting = connectionState is VoiceCallConnectionState.Connecting
   val animatedScale by animateFloatAsState(
-    targetValue = if (connectionState is VoiceCallConnectionState.Live && !isMuted) {
-      1f + (micLevel * 0.42f)
-    } else 1f,
-    label = "voice_orb_scale",
+    targetValue = if (isLive && !isMuted) 1f + (micLevel * 0.16f) else 1f,
+    label = "avatar_pulse",
   )
 
-  Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-    Column(
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(MaterialTheme.colorScheme.surface)
+      .pointerInput(Unit) {
+        detectVerticalDragGestures { _, dragAmount ->
+          if (dragAmount > 36f) {
+            onMinimizeToPiP()
+          }
+        }
+      },
+  ) {
+    // Top center "Muse" pill (Batch 2 Page 02)
+    Surface(
+      shape = CircleShape,
+      color = Color.White,
+      shadowElevation = 2.dp,
       modifier = Modifier
-        .widthIn(max = 540.dp)
-        .fillMaxSize()
-        .padding(24.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.SpaceBetween,
+        .align(Alignment.TopCenter)
+        .windowInsetsPadding(WindowInsets.statusBars)
+        .padding(top = 14.dp),
     ) {
-      Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("Muse Live Voice", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+      Row(
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        if (isLive) {
+          Box(
+            modifier = Modifier
+              .size(8.dp)
+              .clip(CircleShape)
+              .background(MuseLiveGreen),
+          )
+        }
         Text(
-          text = when (connectionState) {
-            VoiceCallConnectionState.Idle -> "Ready for duplex ASR (shortwave.facebook.com)"
-            VoiceCallConnectionState.Connecting -> "Opening encrypted Voyager ASR WebSocket…"
-            VoiceCallConnectionState.Live -> if (isMuted) "Muted • Live call active" else "Listening live…"
-            is VoiceCallConnectionState.Error -> connectionState.message
-          },
-          style = MaterialTheme.typography.bodyMedium,
-          color = if (connectionState is VoiceCallConnectionState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-          textAlign = TextAlign.Center,
+          text = "Muse",
+          style = MaterialTheme.typography.labelLarge,
+          fontWeight = FontWeight.Bold,
+          color = Color(0xFF111214),
         )
       }
+    }
 
-      // Reactive Pulsing Orb
-      Box(contentAlignment = Alignment.Center, modifier = Modifier.size(210.dp)) {
+    // Center Live Animated Avatar Portrait (Batch 2 Pages 02-12)
+    Column(
+      modifier = Modifier
+        .align(Alignment.Center)
+        .padding(bottom = 110.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+      Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+          .size(270.dp)
+          .clickable {
+            if (!isLive && !isConnecting) {
+              if (hasRecordAudioPermission) onStartCall()
+              else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+          },
+      ) {
         Box(
           modifier = Modifier
-            .size(190.dp)
+            .size(240.dp)
             .scale(animatedScale)
             .clip(CircleShape)
             .background(
-              if (connectionState is VoiceCallConnectionState.Live) {
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
-              } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-              }
+              if (isLive) MuseBlue.copy(alpha = 0.12f)
+              else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
             ),
         )
+        Image(
+          painter = painterResource(R.drawable.ic_muse_avatar),
+          contentDescription = "Muse live avatar",
+          contentScale = ContentScale.Crop,
+          modifier = Modifier
+            .size(216.dp)
+            .scale(1f + (micLevel * 0.06f))
+            .clip(CircleShape)
+            .border(
+              width = if (isLive) 3.dp else 1.dp,
+              color = if (isLive) MuseBlue.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+              shape = CircleShape,
+            ),
+        )
+      }
+
+      val statusText = when (connectionState) {
+        VoiceCallConnectionState.Idle -> "Tap avatar or Start to begin live voice call"
+        VoiceCallConnectionState.Connecting -> "Connecting encrypted Voyager ASR…"
+        VoiceCallConnectionState.Live -> if (isMuted) "Microphone muted" else "Listening live…"
+        is VoiceCallConnectionState.Error -> connectionState.message
+      }
+      Text(
+        text = statusText,
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (connectionState is VoiceCallConnectionState.Error) MuseRed else MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(horizontal = 32.dp),
+      )
+
+      if (!isLive && !isConnecting) {
         Surface(
+          onClick = {
+            if (hasRecordAudioPermission) onStartCall()
+            else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+          },
           shape = CircleShape,
-          color = if (connectionState is VoiceCallConnectionState.Live) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
-          modifier = Modifier.size(116.dp),
+          color = MuseBlue,
+          modifier = Modifier.testTag("voice_start_button"),
         ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(
-              imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.GraphicEq,
-              contentDescription = "Voice orb",
-              tint = if (connectionState is VoiceCallConnectionState.Live) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
-              modifier = Modifier.size(48.dp),
-            )
+          Row(
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Icon(Icons.Rounded.Mic, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Text("Start Live Call", color = Color.White, fontWeight = FontWeight.SemiBold)
           }
         }
       }
 
-      // Live Transcript & Reply Cards
-      Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (permissionDeniedNotice) {
-          Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-            Text(
-              text = "Microphone permission is required for live voice calls. Please grant RECORD_AUDIO permission.",
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onErrorContainer,
-              modifier = Modifier.padding(12.dp),
-            )
-          }
-        }
+      if (permissionDeniedNotice) {
+        Text(
+          text = "Microphone permission is required for live voice calls.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MuseRed,
+          textAlign = TextAlign.Center,
+          modifier = Modifier.padding(horizontal = 28.dp),
+        )
+      }
+    }
 
-        Card(
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-          modifier = Modifier.fillMaxWidth(),
+    // Right Vertical 4-Button Pill (Batch 2 Pages 02-12)
+    Surface(
+      shape = CircleShape,
+      color = Color.White,
+      shadowElevation = 4.dp,
+      modifier = Modifier
+        .align(Alignment.TopEnd)
+        .windowInsetsPadding(WindowInsets.statusBars)
+        .padding(top = 14.dp, end = 14.dp),
+    ) {
+      Column(
+        modifier = Modifier.padding(vertical = 6.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        IconButton(
+          onClick = onEndCall,
+          modifier = Modifier
+            .size(42.dp)
+            .testTag("voice_end_button"),
         ) {
-          Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("LIVE TRANSCRIPT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-            Text(
-              text = liveTranscript.ifBlank { "Speak naturally once the call starts." },
-              style = MaterialTheme.typography.bodyMedium,
-            )
-          }
+          Icon(Icons.Rounded.CallEnd, contentDescription = "End call", tint = MuseRed, modifier = Modifier.size(21.dp))
         }
+        IconButton(
+          onClick = onToggleMute,
+          enabled = isLive,
+          modifier = Modifier
+            .size(42.dp)
+            .testTag("voice_mute_button"),
+        ) {
+          Icon(
+            imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+            contentDescription = if (isMuted) "Unmute" else "Mute",
+            tint = if (isMuted) MuseRed else Color(0xFF111214),
+            modifier = Modifier.size(21.dp),
+          )
+        }
+        IconButton(
+          onClick = onMinimizeToPiP,
+          modifier = Modifier
+            .size(42.dp)
+            .testTag("voice_minimize_button"),
+        ) {
+          Icon(Icons.Rounded.CloseFullscreen, contentDescription = "Minimize to chat", tint = Color(0xFF111214), modifier = Modifier.size(20.dp))
+        }
+        IconButton(
+          onClick = onToggleCaptions,
+          modifier = Modifier
+            .size(42.dp)
+            .testTag("voice_cc_button"),
+        ) {
+          Icon(
+            imageVector = if (captionsEnabled) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
+            contentDescription = "Toggle captions",
+            tint = if (captionsEnabled) MuseBlue else Color(0xFF686C75),
+            modifier = Modifier.size(22.dp),
+          )
+        }
+      }
+    }
 
-        if (!lastAssistantReply.isNullOrBlank()) {
-          Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+    // Bottom Dark Bar with Drag Handle + Live Captions Bubble (Batch 2 Pages 02-05)
+    Surface(
+      shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+      color = Color(0xFF1A1B1E),
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .windowInsetsPadding(WindowInsets.navigationBars)
+          .padding(horizontal = 18.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        Box(
+          modifier = Modifier
+            .width(38.dp)
+            .height(4.dp)
+            .clip(CircleShape)
+            .background(Color(0xFF555963))
+            .clickable(onClick = onMinimizeToPiP),
+        )
+
+        if (captionsEnabled) {
+          val captionText = when {
+            liveTranscript.isNotBlank() -> liveTranscript
+            !lastAssistantReply.isNullOrBlank() -> lastAssistantReply
+            else -> "Captions will appear here when you or Muse speak."
+          }
+          Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF2B2D33),
             modifier = Modifier.fillMaxWidth(),
           ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text("MUSE REPLY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
-              Text(lastAssistantReply, style = MaterialTheme.typography.bodySmall, maxLines = 4)
-            }
+            Text(
+              text = captionText,
+              style = MaterialTheme.typography.bodyMedium,
+              color = Color(0xFFECEDF0),
+              maxLines = 4,
+              modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            )
           }
         }
-      }
 
-      // Call Controls
-      Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null)
-            Text("Auto-speak replies (TTS)", style = MaterialTheme.typography.bodyMedium)
+            Icon(Icons.Rounded.RecordVoiceOver, contentDescription = null, tint = Color(0xFFA0A5B0), modifier = Modifier.size(18.dp))
+            Text("Auto-speak replies (TTS)", style = MaterialTheme.typography.labelLarge, color = Color(0xFFECEDF0))
           }
           Switch(
             checked = autoSpeak,
             onCheckedChange = onAutoSpeakChange,
             modifier = Modifier.testTag("voice_autospeak_switch"),
           )
-        }
-
-        Row(
-          horizontalArrangement = Arrangement.spacedBy(18.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          FilledTonalIconButton(
-            onClick = onToggleMute,
-            enabled = connectionState is VoiceCallConnectionState.Live,
-            modifier = Modifier.size(56.dp).testTag("voice_mute_button"),
-          ) {
-            Icon(
-              imageVector = if (isMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
-              contentDescription = if (isMuted) "Unmute microphone" else "Mute microphone",
-            )
-          }
-
-          if (connectionState is VoiceCallConnectionState.Live || connectionState is VoiceCallConnectionState.Connecting) {
-            Button(
-              onClick = onEndCall,
-              colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-              modifier = Modifier.height(56.dp).testTag("voice_end_button"),
-            ) {
-              Icon(Icons.Rounded.CallEnd, contentDescription = null)
-              Spacer(Modifier.width(8.dp))
-              Text("End Call")
-            }
-          } else {
-            Button(
-              onClick = {
-                if (hasRecordAudioPermission) {
-                  onStartCall()
-                } else {
-                  permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                }
-              },
-              modifier = Modifier.height(56.dp).testTag("voice_start_button"),
-            ) {
-              Icon(Icons.Rounded.Mic, contentDescription = null)
-              Spacer(Modifier.width(8.dp))
-              Text("Start Voice Call")
-            }
-          }
         }
       }
     }

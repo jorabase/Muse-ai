@@ -86,7 +86,10 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       val workspaceState by workspaceViewModel.uiState.collectAsStateWithLifecycle()
-      MuseTheme(themeMode = workspaceState.themeMode) {
+      MuseTheme(
+        themeMode = workspaceState.themeMode,
+        chatThemeKey = workspaceState.chatThemeKey,
+      ) {
         MuseRootScreen(
           authViewModel = authViewModel,
           workspaceViewModel = workspaceViewModel,
@@ -208,10 +211,15 @@ private fun MuseRootScreen(
           AuthRootDestination.LANDING -> {
             MuseLandingScreen(
               uiState = authState,
-              onGetStarted = authViewModel::navigateToContactEntry,
+              onSmartContactChange = authViewModel::onSmartContactChanged,
+              onCountrySelected = authViewModel::onCountrySelected,
+              onTransportModeChange = authViewModel::setTransportMode,
+              onContinue = { authViewModel.sendOtp(isResend = false) },
+              onOpenPassword = authViewModel::openPasswordStep,
               onGoogleSignIn = { authViewModel.signInWithGoogle(activityContext) },
               onPasskeySignIn = { authViewModel.signInWithPasskey(activityContext) },
               onSavedAccountClick = authViewModel::sendSavedAccountOtp,
+              onDismissError = authViewModel::clearError,
               onOpenInspector = openInspector,
             )
           }
@@ -219,9 +227,7 @@ private fun MuseRootScreen(
             ContactEntryScreen(
               uiState = authState,
               onBack = authViewModel::navigateToLanding,
-              onSetContactType = authViewModel::setContactInputType,
-              onEmailChange = authViewModel::onEmailChanged,
-              onPhoneChange = authViewModel::onPhoneChanged,
+              onSmartContactChange = authViewModel::onSmartContactChanged,
               onCountrySelected = authViewModel::onCountrySelected,
               onTransportModeChange = authViewModel::setTransportMode,
               onSendOtp = { authViewModel.sendOtp(isResend = false) },

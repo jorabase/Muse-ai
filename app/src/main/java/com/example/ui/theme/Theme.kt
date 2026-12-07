@@ -21,16 +21,28 @@ data class MuseExtendedColors(
   val codeSurface: Color,
   val userBubbleBg: Color,
   val userBubbleFg: Color,
+  val assistantBubbleBg: Color,
+  val assistantBubbleFg: Color,
+  val cardWhite: Color,
+  val disabledBlue: Color,
+  val softDivider: Color,
+  val toggleOffGray: Color,
 )
 
 val LocalMuseExtendedColors = staticCompositionLocalOf {
   MuseExtendedColors(
-    httpSuccess = DarkHttpSuccess,
-    httpRedirect = DarkHttpRedirect,
-    httpError = DarkHttpError,
-    codeSurface = DarkCodeSurface,
-    userBubbleBg = Color(0xFFD2E8FF),
-    userBubbleFg = Color(0xFF0A1929),
+    httpSuccess = LightHttpSuccess,
+    httpRedirect = LightHttpRedirect,
+    httpError = LightHttpError,
+    codeSurface = LightCodeSurface,
+    userBubbleBg = Color(0xFF3B3E47),
+    userBubbleFg = Color(0xFFFFFFFF),
+    assistantBubbleBg = Color(0xFFEFEBF3),
+    assistantBubbleFg = Color(0xFF111214),
+    cardWhite = Color(0xFFFFFFFF),
+    disabledBlue = Color(0xFFA8CAF7),
+    softDivider = Color(0xFFEAE5EE),
+    toggleOffGray = Color(0xFF53565F),
   )
 }
 
@@ -103,15 +115,16 @@ private val MuseLightColorScheme =
 val MuseShapes =
   Shapes(
     extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp),
   )
 
 @Composable
 fun MuseTheme(
   themeMode: String = "system",
+  chatThemeKey: String = "default",
   content: @Composable () -> Unit,
 ) {
   val darkTheme =
@@ -120,6 +133,17 @@ fun MuseTheme(
       "light" -> false
       else -> isSystemInDarkTheme()
     }
+  val userBubbleBgLight = when (chatThemeKey.lowercase()) {
+    "blue" -> Color(0xFF0064E0)
+    "charcoal" -> Color(0xFF23252A)
+    "taupe" -> Color(0xFF7B6D65)
+    "sky" -> Color(0xFF3E84C9)
+    "lavender" -> Color(0xFF7B63D6)
+    "pink", "rose" -> Color(0xFFC23B6C)
+    "peach" -> Color(0xFFD96432)
+    "sage" -> Color(0xFF2B6F56)
+    else -> Color(0xFF3B3E47)
+  }
   val colorScheme = if (darkTheme) MuseDarkColorScheme else MuseLightColorScheme
   val extendedColors =
     if (darkTheme) {
@@ -128,8 +152,14 @@ fun MuseTheme(
         httpRedirect = DarkHttpRedirect,
         httpError = DarkHttpError,
         codeSurface = DarkCodeSurface,
-        userBubbleBg = Color(0xFFD2E8FF),
-        userBubbleFg = Color(0xFF0A1929),
+        userBubbleBg = if (chatThemeKey.lowercase() == "default") Color(0xFF2E89FF) else userBubbleBgLight,
+        userBubbleFg = Color(0xFFFFFFFF),
+        assistantBubbleBg = Color(0xFF22242B),
+        assistantBubbleFg = Color(0xFFF3F4F6),
+        cardWhite = Color(0xFF1A1B1F),
+        disabledBlue = Color(0xFF1E3A5F),
+        softDivider = Color(0xFF2B2E36),
+        toggleOffGray = Color(0xFF4A4E59),
       )
     } else {
       MuseExtendedColors(
@@ -137,8 +167,14 @@ fun MuseTheme(
         httpRedirect = LightHttpRedirect,
         httpError = LightHttpError,
         codeSurface = LightCodeSurface,
-        userBubbleBg = Color(0xFF0284C7),
+        userBubbleBg = userBubbleBgLight,
         userBubbleFg = Color(0xFFFFFFFF),
+        assistantBubbleBg = Color(0xFFEFEBF3),
+        assistantBubbleFg = Color(0xFF111214),
+        cardWhite = Color(0xFFFFFFFF),
+        disabledBlue = LightPrimaryDisabled,
+        softDivider = LightOutlineVariant,
+        toggleOffGray = Color(0xFF53565F),
       )
     }
 
@@ -151,3 +187,8 @@ fun MuseTheme(
     )
   }
 }
+
+val MaterialTheme.museColors: MuseExtendedColors
+  @Composable
+  get() = LocalMuseExtendedColors.current
+

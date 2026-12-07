@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Muse</string>
-    <string name="brand_title">MUSE</string>
+    <string name="brand_title">Muse</string>
     <string name="brand_subtitle">Personal Confidential AI Workspace</string>
 
     <!-- Navigation & Actions -->
@@ -13,53 +13,60 @@
     <string name="cd_refresh_chats">Refresh chats</string>
     <string name="cd_send_message">Send message</string>
     <string name="cd_voice_call">Start voice call</string>
-    <string name="cd_attach_photo">Attach photo</string>
+    <string name="cd_attach_photo">Add attachment</string>
     <string name="cd_clear_logs">Clear HTTP logs</string>
     <string name="cd_copy_value">Copy value</string>
     <string name="cd_copy_all_logs">Copy all HTTP diagnostic logs</string>
-    <string name="cd_sign_out">Sign out</string>
+    <string name="cd_sign_out">Log out</string>
+    <string name="cd_open_profile">Open Muse profile</string>
+    <string name="cd_invite_friends">Invite friends</string>
+    <string name="cd_more_options">More options</string>
 
-    <!-- Auth Screens -->
-    <string name="landing_title">Meet Muse</string>
-    <string name="landing_subtitle">Your private Meta AI workspace running on an encrypted Confidential VM.</string>
-    <string name="btn_get_started">Get Started</string>
+    <!-- Auth Screens (Pages 01-05) -->
+    <string name="landing_title">Welcome to Muse</string>
+    <string name="landing_subtitle">Personal AI running on your Confidential VM</string>
+    <string name="btn_get_started">Continue</string>
     <string name="btn_continue_google">Continue with Google</string>
     <string name="btn_continue_passkey">Sign in with Passkey</string>
-    <string name="auth_entry_title">Sign in or Create Account</string>
-    <string name="auth_entry_desc">Enter your email address or phone number. Native Hatch API (hatch-api.meta.ai) and Muse Web Auth Bridge are both supported.</string>
-    <string name="contact_email_label">Email address</string>
-    <string name="contact_phone_label">Phone number</string>
+    <string name="auth_entry_title">Welcome to Muse</string>
+    <string name="auth_entry_desc">You may receive SMS notifications from us by using your mobile number.</string>
+    <string name="contact_email_label">Mobile number or email</string>
+    <string name="contact_input_placeholder">Mobile number or email</string>
+    <string name="contact_phone_label">Mobile number</string>
+    <string name="sms_notification_note">You may receive SMS notifications from us by using your mobile number.</string>
+    <string name="learn_more">Learn more</string>
+    <string name="btn_continue">Continue</string>
+    <string name="cd_auth_settings">Connection settings</string>
     <string name="region_label">Region</string>
     <string name="btn_send_otp">Continue</string>
-    <string name="otp_heading">Enter 6-digit code</string>
+    <string name="otp_heading">Enter your code to sign up</string>
     <string name="otp_label">Verification code</string>
     <string name="remember_device_label">Remember this device</string>
-    <string name="btn_verify_otp">Confirm &amp; Continue</string>
+    <string name="btn_verify_otp">Confirm</string>
     <string name="btn_resend_otp">Resend code</string>
     <string name="password_heading">Enter your password</string>
     <string name="two_factor_heading">Two-Factor Authentication</string>
     <string name="account_select_heading">Choose an account</string>
-    <string name="register_heading">Complete your profile</string>
+    <string name="register_heading">Finish creating your account</string>
     <string name="first_name_label">First name</string>
     <string name="last_name_label">Last name</string>
-    <string name="dob_label">Date of birth (YYYY-MM-DD)</string>
-    <string name="btn_complete_signup">Create Account &amp; Connect</string>
+    <string name="dob_label">Birthday</string>
+    <string name="btn_complete_signup">Confirm</string>
 
-    <!-- Workspace Drawer & Tabs -->
-    <string name="drawer_search_placeholder">Search chats &amp; threads</string>
-    <string name="drawer_section_workspace">WORKSPACE</string>
-    <string name="drawer_section_tools">TOOLS &amp; AGENTS</string>
-    <string name="drawer_section_pinned">PINNED CHATS</string>
-    <string name="drawer_section_chats">CHATS</string>
-    <string name="drawer_section_archived">ARCHIVED</string>
+    <!-- Workspace Drawer & Tabs (Pages 06-18) -->
+    <string name="drawer_search_placeholder">Search</string>
+    <string name="drawer_section_tabs">TABS</string>
+    <string name="drawer_section_spaces">SPACES</string>
+    <string name="drawer_section_side_chats">SIDE CHATS</string>
     <string name="tab_main_chat">Main chat</string>
     <string name="tab_feed">Feed</string>
     <string name="tab_ideas">Ideas</string>
     <string name="tab_goals">Goals</string>
+    <string name="tab_library">Library</string>
     <string name="tab_spaces">Spaces</string>
-    <string name="tab_browser">Browser &amp; Files</string>
+    <string name="tab_browser">Cloud browser</string>
     <string name="tab_tasks_activity">Tasks &amp; Approvals</string>
-    <string name="tab_connectors">Channels &amp; Skills</string>
+    <string name="tab_connectors">Connectors</string>
     <string name="tab_travel_shop">Travel, Shop &amp; Mail</string>
     <string name="tab_voice_call">Voice Call</string>
     <string name="tab_settings">Settings</string>

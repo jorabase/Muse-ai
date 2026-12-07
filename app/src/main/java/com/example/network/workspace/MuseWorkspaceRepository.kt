@@ -454,6 +454,15 @@ class MuseWorkspaceRepository(
     return bytes.toString(Charsets.UTF_8)
   }
 
+  suspend fun writeVmFileText(path: String, content: String) {
+    val b64 = Base64.encodeToString(content.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    gatewayClient.callJson(
+      "POST",
+      "/fs/write",
+      bodyJson = """{"path":${q(path)},"content_base64":${q(b64)},"mime_type":"text/markdown"}""",
+    )
+  }
+
   suspend fun deleteVmFile(path: String) {
     val payload = """{"path":${q(path)}}"""
     try {

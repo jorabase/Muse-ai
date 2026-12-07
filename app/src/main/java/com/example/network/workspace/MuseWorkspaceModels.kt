@@ -9,14 +9,35 @@ enum class WorkspaceTab(val label: String) {
   FEED("Feed"),
   IDEAS("Ideas"),
   GOALS("Goals"),
+  LIBRARY("Library"),
   SPACES("Spaces"),
-  BROWSER_FILES("Browser & Files"),
+  BROWSER_FILES("Cloud browser"),
   TASKS_APPROVALS("Tasks & Approvals"),
-  CONNECTORS("Channels & Skills"),
+  CONNECTORS("Connectors"),
   TRAVEL_SHOP_MAIL("Travel, Shop & Mail"),
   VOICE_CALL("Voice Call"),
+  MUSE_PROFILE("Muse Profile"),
   SETTINGS("Settings"),
   SESSION_INSPECTOR("Session & Cookies"),
+}
+
+enum class SettingsSubScreen {
+  ROOT,
+  CONNECTORS,
+  CONNECTOR_DETAIL,
+  WALLET,
+  CREDENTIALS_STORE,
+  TRAVELER_DETAILS,
+  PERMISSIONS,
+  MESSAGING_CHANNELS,
+  DEVICES,
+  DEVICE_DETAIL,
+  NOTIFICATIONS,
+  APPEARANCE,
+  VOICE_AVATAR,
+  VOICE_PICKER,
+  APP_LOCK,
+  DATA_CONTROLS,
 }
 
 enum class ChatRole {
@@ -225,6 +246,41 @@ data class TokenUsageInfo(
   val contextLimit: Long? = null,
   val periodLabel: String = "",
   val availableModels: List<String> = emptyList(),
+)
+
+@Serializable
+data class StoredCredentialEntry(
+  val id: String = UUID.randomUUID().toString(),
+  val website: String,
+  val username: String,
+  val passwordMasked: String,
+  val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class TravelerProfileData(
+  val relationship: String = "You",
+  val firstName: String = "",
+  val middleName: String = "",
+  val lastName: String = "",
+  val dateOfBirth: String = "",
+  val gender: String = "Unspecified (X)",
+  val knownTravelerNumber: String = "",
+  val redressNumber: String = "",
+  val passportNumber: String = "",
+  val issuingCountry: String = "",
+  val expirationDate: String = "",
+  val loyaltyProgram: String = "",
+  val homeAddress: String = "",
+  val streetAddress: String = "",
+)
+
+data class MuseVoiceOption(
+  val name: String,
+  val gender: String,
+  val accent: String,
+  val tone: String,
+  val subtitle: String,
 )
 
 sealed interface SectionLoadState<out T> {
