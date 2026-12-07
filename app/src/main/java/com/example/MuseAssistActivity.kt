@@ -11,10 +11,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material3.Icon
@@ -96,7 +92,6 @@ class MuseAssistActivity : ComponentActivity() {
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MuseAssistSheet(
   onDispatchPrompt: (String) -> Unit,
@@ -163,32 +158,6 @@ private fun MuseAssistSheet(
           }
           IconButton(onClick = onDismiss) {
             Icon(Icons.Rounded.Close, contentDescription = "Dismiss assistant")
-          }
-        }
-
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          listOf(
-            "Summarize my day",
-            "Check unread emails",
-            "Plan a quick task",
-          ).forEach { chip ->
-            Surface(
-              onClick = { onDispatchPrompt(chip) },
-              shape = CircleShape,
-              color = MaterialTheme.museColors.assistantBubbleBg,
-            ) {
-              Row(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-              ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MuseBlue, modifier = Modifier.size(14.dp))
-                Text(chip, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-              }
-            }
           }
         }
 

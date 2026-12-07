@@ -1314,7 +1314,8 @@ fun AppearanceSubScreen(
       // Live Chat Bubble Preview Card (Page 42)
       Surface(
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.museColors.cardWhite,
+        color = MaterialTheme.colorScheme.background,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.museColors.softDivider),
         modifier = Modifier.fillMaxWidth(),
       ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1530,6 +1531,7 @@ fun VoicePickerSubScreen(
   var query by remember { mutableStateOf("") }
   var genderFilter by remember { mutableStateOf("All") }
   var accentFilter by remember { mutableStateOf("All") }
+  var toneFilter by remember { mutableStateOf("All") }
 
   val voices = remember {
     listOf(
@@ -1551,7 +1553,8 @@ fun VoicePickerSubScreen(
     val matchQ = q.isEmpty() || v.name.lowercase().contains(q) || v.subtitle.lowercase().contains(q)
     val matchG = genderFilter == "All" || v.gender == genderFilter
     val matchA = accentFilter == "All" || v.accent == accentFilter
-    matchQ && matchG && matchA
+    val matchT = toneFilter == "All" || v.tone == toneFilter
+    matchQ && matchG && matchA && matchT
   }
 
   Column(
@@ -1580,20 +1583,36 @@ fun VoicePickerSubScreen(
         modifier = Modifier.fillMaxWidth(),
       )
 
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        VoiceFilterChip("Gender: $genderFilter") {
-          genderFilter = when (genderFilter) {
-            "All" -> "Female"
-            "Female" -> "Male"
-            else -> "All"
+      LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+          VoiceFilterChip("Gender: $genderFilter") {
+            genderFilter = when (genderFilter) {
+              "All" -> "Female"
+              "Female" -> "Male"
+              else -> "All"
+            }
           }
         }
-        VoiceFilterChip("Accent: $accentFilter") {
-          accentFilter = when (accentFilter) {
-            "All" -> "American"
-            "American" -> "British"
-            "British" -> "Australian"
-            else -> "All"
+        item {
+          VoiceFilterChip("Accent: $accentFilter") {
+            accentFilter = when (accentFilter) {
+              "All" -> "American"
+              "American" -> "British"
+              "British" -> "Australian"
+              else -> "All"
+            }
+          }
+        }
+        item {
+          VoiceFilterChip("Tone: $toneFilter") {
+            toneFilter = when (toneFilter) {
+              "All" -> "Warm"
+              "Warm" -> "Calm"
+              "Calm" -> "Bright"
+              "Bright" -> "Crisp"
+              "Crisp" -> "Deep"
+              else -> "All"
+            }
           }
         }
       }
@@ -1629,7 +1648,7 @@ fun VoicePickerSubScreen(
                 Icon(Icons.Rounded.PlayArrow, contentDescription = "Preview ${voice.name}", tint = MuseBlue)
               }
               if (selected) {
-                Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.onSurface)
+                Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = MuseBlue)
               }
             }
             if (idx < filtered.lastIndex) SettingsGroupDivider()

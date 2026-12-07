@@ -10,9 +10,11 @@ import com.example.network.HttpInspectorEntry
 import com.example.network.InspectorHeader
 import com.example.network.auth.HatchAuthRepository
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +58,7 @@ class MuseVoiceAsrClient(
   val isMuted: StateFlow<Boolean> = _isMuted.asStateFlow()
 
   private var webSocket: WebSocket? = null
+  private val isSocketOpen = AtomicBoolean(false)
   private var recordJob: Job? = null
   private var audioRecord: AudioRecord? = null
   private var tts: TextToSpeech? = null
@@ -79,7 +82,7 @@ class MuseVoiceAsrClient(
     _connectionState.value = VoiceCallConnectionState.Connecting
     _liveTranscript.value = ""
 
-    val token = authRepository.currentBearerToken()
+    val token = authRepository.currentAbraToken()
     val reqBuilder = Request.Builder()
       .url(SHORTWAVE_ASR_WSS_URL)
       .header("Origin", "https://muse.ai")
@@ -88,15 +91,21 @@ class MuseVoiceAsrClient(
     }
 
     val startNs = System.nanoTime()
+    isSocketOpen.set(false)
     webSocket = authRepository.httpClient.newWebSocket(
       reqBuilder.build(),
       object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
+          isSocketOpen.set(true)
           _connectionState.value = VoiceCallConnectionState.Live
           val initFrame = """{"type":"start","encoding":"LINEAR16","sample_rate_hz":16000,"language":"${Locale.getDefault().toLanguageTag()}"}"""
-          webSocket.send(initFrame)
+          val sentInit = webSocket.send(initFrame)
           recordInspector("OPEN", 101, "Connected to Voyager ASR", (System.nanoTime() - startNs) / 1_000_000L, initFrame, null)
-          startAudioCaptureLoop(scope, webSocket)
+          if (sentInit) {
+            startAudioCaptureLoop(scope, webSocket)
+          } else {
+            isSocketOpen.set(false)
+          }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -125,7 +134,14 @@ class MuseVoiceAsrClient(
           }
         }
 
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+          isSocketOpen.set(false)
+          stopAudioOnly()
+          runCatching { webSocket.close(code, reason) }
+        }
+
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+          isSocketOpen.set(false)
           val msg = "Voice ASR connection error${response?.code?.let { " (HTTP $it)" } ?: ""}: ${t.message ?: t.javaClass.simpleName}"
           _connectionState.value = VoiceCallConnectionState.Error(msg)
           recordInspector("ERR", response?.code, msg, (System.nanoTime() - startNs) / 1_000_000L, null, t.stackTraceToString().take(800))
@@ -133,6 +149,7 @@ class MuseVoiceAsrClient(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+          isSocketOpen.set(false)
           if (_connectionState.value !is VoiceCallConnectionState.Error) {
             _connectionState.value = VoiceCallConnectionState.Idle
           }
@@ -170,10 +187,16 @@ class MuseVoiceAsrClient(
 
       audioRecord = recorder
       val pcmBuffer = ByteArray(1600) // ~50ms @ 16kHz 16-bit mono
+      delay(150L)
+      if (!isActive || !isSocketOpen.get()) {
+        recorder.release()
+        audioRecord = null
+        return@launch
+      }
       runCatching { recorder.startRecording() }
 
       try {
-        while (isActive && _connectionState.value is VoiceCallConnectionState.Live) {
+        while (isActive && isSocketOpen.get() && _connectionState.value is VoiceCallConnectionState.Live) {
           val read = recorder.read(pcmBuffer, 0, pcmBuffer.size)
           if (read > 0) {
             if (_isMuted.value) {
@@ -188,7 +211,10 @@ class MuseVoiceAsrClient(
                 i += 2
               }
               _micLevel.value = (peak / 32768f).coerceIn(0f, 1f)
-              ws.send(pcmBuffer.copyOf(read).toByteString())
+              if (!isSocketOpen.get() || !ws.send(pcmBuffer.copyOf(read).toByteString())) {
+                isSocketOpen.set(false)
+                break
+              }
             }
           }
         }
@@ -213,9 +239,12 @@ class MuseVoiceAsrClient(
   }
 
   fun stopSession() {
+    val wasOpen = isSocketOpen.getAndSet(false)
     stopAudioOnly()
     runCatching {
-      webSocket?.send("""{"type":"stop"}""")
+      if (wasOpen) {
+        webSocket?.send("""{"type":"stop"}""")
+      }
       webSocket?.close(1000, "call_ended")
     }
     webSocket = null

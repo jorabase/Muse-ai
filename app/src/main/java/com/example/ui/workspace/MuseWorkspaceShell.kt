@@ -236,6 +236,7 @@ fun MuseWorkspaceShell(
                 uiState = uiState,
                 onComposerChange = workspaceViewModel::onComposerChanged,
                 onSend = { prompt -> workspaceViewModel.sendMessage(overridePrompt = prompt) },
+                onStopSending = workspaceViewModel::stopSending,
                 onPickPhotoUri = workspaceViewModel::addPickedPhotoUri,
                 onCapturedBitmap = workspaceViewModel::addCapturedBitmap,
                 onRemovePendingPhoto = workspaceViewModel::removePendingPhoto,
@@ -680,19 +681,7 @@ private fun MuseFloatingRootTopBar(
               }
             }
           }
-          WorkspaceTab.IDEAS -> {
-            Surface(
-              onClick = onRefreshActiveTab,
-              shape = CircleShape,
-              color = MaterialTheme.museColors.cardWhite,
-              shadowElevation = 2.dp,
-              modifier = Modifier.size(44.dp),
-            ) {
-              Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh ideas", modifier = Modifier.size(20.dp))
-              }
-            }
-          }
+          WorkspaceTab.IDEAS -> Unit
           else -> {
             Surface(
               onClick = { overflowOpen = true },

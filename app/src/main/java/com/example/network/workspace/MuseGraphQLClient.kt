@@ -63,24 +63,34 @@ class MuseGraphQLClient(
   ): GraphQLResponse =
     withContext(Dispatchers.IO) {
       val hostUrl = if (useGenAiHost) GENAI_GRAPH_URL else GRAPH_META_AI_URL
-      val token = authRepository.currentBearerToken()
+      val token = authRepository.currentAbraToken()
+      if (token.isNullOrBlank()) {
+        return@withContext GraphQLResponse(
+          ok = false,
+          docId = docId,
+          friendlyName = friendlyName,
+          errors = listOf(
+            GraphQLErrorInfo(
+              summary = "ABRA token unavailable on current FRL session.",
+              isSilent = true,
+            )
+          ),
+          rawBody = "Skipped $friendlyName: GraphQL requires an ABRA token (current session uses FRL credentials).",
+        )
+      }
       val formBuilder = FormBody.Builder()
         .add("doc_id", docId)
         .add("fb_api_req_friendly_name", friendlyName)
         .add("variables", variables.toString())
         .add("fb_api_caller_class", "RelayModern")
-      if (!token.isNullOrBlank()) {
-        formBuilder.add("access_token", token)
-      }
+        .add("access_token", token)
 
       val reqBuilder = Request.Builder()
         .url(hostUrl)
         .post(formBuilder.build())
         .header("Accept", "application/json")
         .header("X-FB-Friendly-Name", friendlyName)
-      if (!token.isNullOrBlank()) {
-        reqBuilder.header("Authorization", "Bearer $token")
-      }
+        .header("Authorization", "Bearer $token")
 
       try {
         client.newCall(reqBuilder.build()).execute().use { resp ->

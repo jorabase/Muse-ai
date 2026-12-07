@@ -38,6 +38,7 @@ import com.example.network.workspace.VmFileEntry
 import com.example.network.workspace.WorkspaceTab
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -164,6 +165,7 @@ class MuseWorkspaceViewModel(
   val voiceIsMuted: StateFlow<Boolean> = voiceClient.isMuted
 
   private var initializedGateway = false
+  private var sendJob: Job? = null
 
   init {
     viewModelScope.launch {
@@ -492,7 +494,8 @@ class MuseWorkspaceViewModel(
       )
     }
 
-    viewModelScope.launch {
+    sendJob?.cancel()
+    sendJob = viewModelScope.launch {
       try {
         val result = repository.sendMessageAndCollectReply(
           sessionId = state.activeSessionId,
@@ -538,6 +541,8 @@ class MuseWorkspaceViewModel(
         if (speakReply && _uiState.value.voiceAutoSpeak) {
           voiceClient.speakAssistantReply(result.replyMessage.text)
         }
+      } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
       } catch (t: Throwable) {
         val errMsg = ChatMessageItem(
           role = ChatRole.ASSISTANT,
@@ -553,7 +558,34 @@ class MuseWorkspaceViewModel(
             activeMessages = it.activeMessages + errMsg,
           )
         }
+      } finally {
+        sendJob = null
       }
+    }
+  }
+
+  fun stopSending() {
+    sendJob?.cancel()
+    sendJob = null
+    _uiState.update { st ->
+      val partial = st.streamingPartialText.trim()
+      val media = st.streamingMedia
+      val finalized = if (partial.isNotEmpty() || media.isNotEmpty()) {
+        st.activeMessages + ChatMessageItem(
+          role = ChatRole.ASSISTANT,
+          text = partial,
+          attachments = media,
+          isStreaming = false,
+        )
+      } else {
+        st.activeMessages
+      }
+      st.copy(
+        isSending = false,
+        streamingPartialText = "",
+        streamingMedia = emptyList(),
+        activeMessages = finalized,
+      )
     }
   }
 

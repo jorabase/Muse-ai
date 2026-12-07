@@ -13,8 +13,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -253,7 +251,6 @@ class ClockWidgetReceiver : AppWidgetProvider() {
 }
 
 class SpaceWidgetConfigureActivity : ComponentActivity() {
-  @OptIn(ExperimentalLayoutApi::class)
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
@@ -311,25 +308,6 @@ class SpaceWidgetConfigureActivity : ComponentActivity() {
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth(),
               )
-              FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                listOf("Daily Work", "Travel Planner", "Research Hub", "Personal Notes").forEach { preset ->
-                  Surface(
-                    onClick = { spaceName = preset },
-                    shape = CircleShape,
-                    color = MaterialTheme.museColors.assistantBubbleBg,
-                  ) {
-                    Text(
-                      text = preset,
-                      style = MaterialTheme.typography.labelMedium,
-                      fontWeight = FontWeight.SemiBold,
-                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                  }
-                }
-              }
               Spacer(Modifier.height(4.dp))
               Button(
                 onClick = {

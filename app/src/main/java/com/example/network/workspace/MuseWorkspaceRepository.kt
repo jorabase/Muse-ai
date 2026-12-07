@@ -14,6 +14,7 @@ import com.example.network.workspace.MuseJsonParsers.str
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -63,6 +64,7 @@ class MuseWorkspaceRepository(
   val gatewayStateFlow: StateFlow<HatchGatewayStateSnapshot> = gatewayClient.stateSnapshot
 
   private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+  private val unavailableRoutes = ConcurrentHashMap.newKeySet<String>()
 
   suspend fun connectGateway(forceReconnect: Boolean = false): HatchGatewayStateSnapshot {
     gatewayClient.ensureConnected(forceReconnect = forceReconnect)
@@ -184,11 +186,16 @@ class MuseWorkspaceRepository(
   }
 
   suspend fun fetchChatHistory(sessionId: String): List<ChatMessageItem> {
-    val body = """{"session_id":${q(sessionId)}}"""
+    val encId = URLEncoder.encode(sessionId, "UTF-8")
     val el = try {
-      gatewayClient.callJson("POST", "/chat/history", bodyJson = body, timeoutMs = 25_000L)
-    } catch (_: Throwable) {
-      gatewayClient.callJson("GET", "/chat/history?session_id=${URLEncoder.encode(sessionId, "UTF-8")}", timeoutMs = 25_000L)
+      gatewayClient.callJson("GET", "/chat/history?session_id=$encId", timeoutMs = 25_000L)
+    } catch (e: HatchGatewayException) {
+      if (e.status == 404 || e.status == 405) {
+        val body = """{"session_id":${q(sessionId)}}"""
+        gatewayClient.callJson("POST", "/chat/history", bodyJson = body, timeoutMs = 25_000L)
+      } else {
+        throw e
+      }
     }
     return MuseJsonParsers.parseChatHistory(el)
   }
@@ -439,19 +446,50 @@ class MuseWorkspaceRepository(
   // ==================== 2. CONFIDENTIAL VM FILESYSTEM (`FsList`, `FsRead`, `FsDelete`) ====================
 
   suspend fun listVmFiles(directoryPath: String = "."): List<VmFileEntry> {
-    val enc = URLEncoder.encode(directoryPath, "UTF-8")
     val el = try {
-      gatewayClient.callJson("GET", "/fs/list?path=$enc")
-    } catch (_: Throwable) {
       gatewayClient.callJson("POST", "/fs/list", bodyJson = """{"path":${q(directoryPath)}}""")
+    } catch (e: HatchGatewayException) {
+      if (e.status == 405) {
+        val enc = URLEncoder.encode(directoryPath, "UTF-8")
+        gatewayClient.callJson("GET", "/fs/list?path=$enc")
+      } else if (e.status == 404) {
+        return emptyList()
+      } else {
+        throw e
+      }
     }
     return MuseJsonParsers.parseVmFiles(el)
   }
 
   suspend fun readVmFileText(path: String): String {
-    val enc = URLEncoder.encode(path, "UTF-8")
-    val (bytes, _) = gatewayClient.callBytes("GET", "/fs/read?path=$enc")
-    return bytes.toString(Charsets.UTF_8)
+    val (bytes, headers) = try {
+      gatewayClient.callBytes(
+        verb = "POST",
+        path = "/fs/read",
+        bodyBytes = """{"path":${q(path)}}""".toByteArray(Charsets.UTF_8),
+      )
+    } catch (e: HatchGatewayException) {
+      if (e.status == 405) {
+        val enc = URLEncoder.encode(path, "UTF-8")
+        gatewayClient.callBytes("GET", "/fs/read?path=$enc")
+      } else {
+        throw e
+      }
+    }
+    val rawText = bytes.toString(Charsets.UTF_8)
+    val contentType = headers.firstOrNull { it.key.equals("content-type", ignoreCase = true) }?.value.orEmpty()
+    if (contentType.contains("application/json", ignoreCase = true) || rawText.trimStart().startsWith("{")) {
+      val obj = runCatching { authRepository.jsonCodec.parseToJsonElement(rawText).jsonObject }.getOrNull()
+      if (obj != null) {
+        val target = (obj["result"] as? JsonObject) ?: obj
+        target.str("content", "text", "markdown")?.let { return it }
+        target.str("content_base64", "bytes_base64", "data")?.let { b64 ->
+          val decoded = runCatching { Base64.decode(b64, Base64.DEFAULT).toString(Charsets.UTF_8) }.getOrNull()
+          if (decoded != null) return decoded
+        }
+      }
+    }
+    return rawText
   }
 
   suspend fun writeVmFileText(path: String, content: String) {
@@ -509,13 +547,9 @@ class MuseWorkspaceRepository(
       .onFailure { postMuseHttpJson("/api/hatch/goals/delete", """{"goal_id":${q(goalId)}}""") }
   }
 
-  suspend fun fetchSpaces(): List<SpaceItem> = coroutineScope {
-    val vmSpaces = async { runCatching { gatewayClient.callJson("GET", "/spaces") }.getOrNull() }
-    val httpSpaces = async { runCatching { fetchMuseHttpJson("/api/peers/") }.getOrNull() }
-    val merged = mutableListOf<SpaceItem>()
-    vmSpaces.await()?.let { merged.addAll(MuseJsonParsers.parseSpaces(it)) }
-    httpSpaces.await()?.let { merged.addAll(MuseJsonParsers.parseSpaces(it)) }
-    merged.distinctBy { it.id }
+  suspend fun fetchSpaces(): List<SpaceItem> {
+    val el = getFirstAvailableOrNull("/api/peers/") ?: return emptyList()
+    return MuseJsonParsers.parseSpaces(el).distinctBy { it.id }
   }
 
   suspend fun fetchPeerSpaceById(spaceId: String): SpaceItem? {
@@ -525,11 +559,16 @@ class MuseWorkspaceRepository(
 
   suspend fun createSpace(title: String, description: String) {
     val payload = """{"title":${q(title)},"description":${q(description)}}"""
-    try {
-      gatewayClient.callJson("POST", "/spaces", bodyJson = payload)
-    } catch (_: Throwable) {
-      postMuseHttpJson("/api/peers/", payload)
+    if (!unavailableRoutes.contains("/spaces")) {
+      try {
+        gatewayClient.callJson("POST", "/spaces", bodyJson = payload)
+        return
+      } catch (e: HatchGatewayException) {
+        if (e.status == 404) unavailableRoutes.add("/spaces")
+      } catch (_: Throwable) {
+      }
     }
+    postMuseHttpJson("/api/peers/", payload)
   }
 
   suspend fun fetchSharedSpaceFrameUrl(spaceId: String): String? {
@@ -540,13 +579,13 @@ class MuseWorkspaceRepository(
   // ==================== 4. TASKS, ACTIVITY, APPROVALS ====================
 
   suspend fun fetchTasks(): List<ScheduledTaskItem> =
-    MuseJsonParsers.parseTasks(getFirstAvailableJson("/tasks", "/schedules", "/api/hatch/tasks"))
+    MuseJsonParsers.parseTasks(getFirstAvailableOrNull("/tasks", "/schedules", "/api/hatch/tasks") ?: return emptyList())
 
   suspend fun fetchActivity(): List<ActivityEntryItem> =
-    MuseJsonParsers.parseActivity(getFirstAvailableJson("/activity", "/tasks/activity", "/api/hatch/activity"))
+    MuseJsonParsers.parseActivity(getFirstAvailableOrNull("/activity", "/tasks/activity", "/api/hatch/activity") ?: return emptyList())
 
   suspend fun fetchApprovals(): List<ApprovalItem> =
-    MuseJsonParsers.parseApprovals(getFirstAvailableJson("/approvals", "/api/hatch/approvals"))
+    MuseJsonParsers.parseApprovals(getFirstAvailableOrNull("/api/hatch/approvals", "/approvals") ?: return emptyList())
 
   suspend fun respondToApproval(approvalId: String, approve: Boolean) {
     val action = if (approve) "approve" else "deny"
@@ -571,18 +610,25 @@ class MuseWorkspaceRepository(
   // ==================== 5. CHANNELS, CONNECTORS, ACCOUNT, INVITES, USAGE ====================
 
   suspend fun fetchConnectors(): List<ConnectorItem> =
-    MuseJsonParsers.parseConnectors(getFirstAvailableJson("/connectors", "/skills", "/api/hatch/connectors"))
+    MuseJsonParsers.parseConnectors(getFirstAvailableOrNull("/connectors", "/skills", "/api/hatch/connectors") ?: return emptyList())
 
   suspend fun fetchChannels(): List<ChannelStatusItem> =
-    MuseJsonParsers.parseChannels(getFirstAvailableJson("/channels", "/api/hatch/channels"))
+    MuseJsonParsers.parseChannels(getFirstAvailableOrNull("/api/hatch/channels", "/channels") ?: return emptyList())
 
   suspend fun fetchAccountOverview(): MuseAccountOverview {
-    val el = getFirstAvailableJson("/account", "/me", "/api/account", "/api/hatch/account")
-    return MuseJsonParsers.parseAccountOverview(el)
+    val persisted = authRepository.getPersistedSession()
+    val el = getFirstAvailableOrNull("/api/hatch/account", "/api/account")
+    val remote = if (el != null) MuseJsonParsers.parseAccountOverview(el) else MuseAccountOverview()
+    return remote.copy(
+      fullName = remote.fullName.ifBlank { persisted.contactPoint },
+      email = remote.email.ifBlank { if (persisted.contactPoint.contains("@")) persisted.contactPoint else "" },
+      phone = remote.phone.ifBlank { if (!persisted.contactPoint.contains("@")) persisted.contactPoint else "" },
+      userId = remote.userId.ifBlank { persisted.abraUserId.ifBlank { persisted.frlAccountId } },
+    )
   }
 
   suspend fun fetchInviteInfo(): InviteInfo {
-    val el = fetchMuseHttpJson("/api/hatch/feature-invites/mine") ?: JsonObject(emptyMap())
+    val el = getFirstAvailableOrNull("/api/hatch/feature-invites/mine") ?: JsonObject(emptyMap())
     return MuseJsonParsers.parseInviteInfo(el)
   }
 
@@ -594,8 +640,8 @@ class MuseWorkspaceRepository(
     return MuseJsonParsers.parseInviteInfo(el)
   }
 
-  suspend fun fetchTokenUsage(): TokenUsageInfo {
-    val el = getFirstAvailableJson("/usage", "/models", "/api/hatch/usage")
+  suspend fun fetchTokenUsage(): TokenUsageInfo? {
+    val el = getFirstAvailableOrNull("/api/hatch/usage") ?: return null
     return MuseJsonParsers.parseTokenUsage(el)
   }
 
@@ -606,25 +652,39 @@ class MuseWorkspaceRepository(
 
   // ==================== HTTP / RPC HELPERS ====================
 
-  private suspend fun getFirstAvailableJson(vararg paths: String): JsonElement {
-    var lastError: Throwable? = null
+  private suspend fun getFirstAvailableOrNull(vararg paths: String): JsonElement? {
+    var lastNon404Error: Throwable? = null
     for (p in paths) {
+      if (unavailableRoutes.contains(p)) continue
       if (p.startsWith("/api/")) {
         try {
           val el = fetchMuseHttpJson(p)
           if (el != null) return el
+          unavailableRoutes.add(p)
         } catch (t: Throwable) {
-          lastError = t
+          lastNon404Error = t
         }
       } else {
         try {
           return gatewayClient.callJson("GET", p, timeoutMs = 18_000L)
+        } catch (e: HatchGatewayException) {
+          if (e.status == 404) {
+            unavailableRoutes.add(p)
+          } else {
+            lastNon404Error = e
+          }
         } catch (t: Throwable) {
-          lastError = t
+          lastNon404Error = t
         }
       }
     }
-    throw lastError ?: IOException("Endpoint unavailable: ${paths.joinToString()}")
+    if (lastNon404Error != null) throw lastNon404Error
+    return null
+  }
+
+  private suspend fun getFirstAvailableJson(vararg paths: String): JsonElement {
+    return getFirstAvailableOrNull(*paths)
+      ?: throw IOException("Endpoint unavailable: ${paths.joinToString()}")
   }
 
   private suspend fun fetchMuseHttpJson(path: String): JsonElement? =

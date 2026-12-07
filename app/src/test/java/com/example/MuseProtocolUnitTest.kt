@@ -4,10 +4,12 @@ import com.example.network.auth.HatchAuthProblem
 import com.example.network.auth.HatchProblemJson
 import com.example.network.auth.NativeLoginStep
 import com.example.network.auth.StefiHatchPath
+import com.example.network.hatch.VmMediaFetcher
 import com.example.network.workspace.MuseGraphQLClient
 import com.example.network.workspace.MuseJsonParsers
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -25,7 +27,8 @@ class MuseProtocolUnitTest {
             "role": "assistant",
             "content": [
               {"type": "text", "text": "Here is your generated observatory image:\n![Obs](https://scontent.xx.fbcdn.net/obs_1.png)"},
-              {"type": "image_url", "image_url": {"url": "https://scontent.xx.fbcdn.net/obs_2.webp"}}
+              {"type": "image_url", "image_url": {"url": "https://scontent.xx.fbcdn.net/obs_2.webp"}},
+              {"type": "tool_result", "content": "{\"output_path\":\"artifacts/render_7.png\"}"}
             ],
             "presentations": [
               {"type": "image", "file_path": "/tmp/generated_observatory.png", "mime_type": "image/png"}
@@ -34,20 +37,46 @@ class MuseProtocolUnitTest {
               {"b64_json": "iVBORw0KGgo=", "mime_type": "image/png"}
             ],
             "quick_replies": ["Make it starry night", "Try watercolor"]
+          },
+          {
+            "id": "m2",
+            "role": "user",
+            "text": "Looks great!",
+            "reactions": ["❤️"]
           }
         ]
       }
     """.trimIndent()
 
     val messages = MuseJsonParsers.parseChatHistory(json.parseToJsonElement(payload))
-    assertEquals(1, messages.size)
+    assertEquals(2, messages.size)
     val msg = messages.first()
-    assertEquals(4, msg.attachments.size)
+    assertEquals(5, msg.attachments.size)
     assertTrue(msg.attachments.any { it.url == "https://scontent.xx.fbcdn.net/obs_1.png" })
     assertTrue(msg.attachments.any { it.url == "https://scontent.xx.fbcdn.net/obs_2.webp" })
     assertTrue(msg.attachments.any { it.url.startsWith("muse-vm://fs?path=") && it.vmPath == "/tmp/generated_observatory.png" })
+    assertTrue(msg.attachments.any { it.url.startsWith("muse-vm://fs?path=") && it.vmPath == "artifacts/render_7.png" })
     assertTrue(msg.attachments.any { it.url.startsWith("data:image/png;base64,") })
     assertEquals(listOf("Make it starry night", "Try watercolor"), msg.quickReplies)
+    assertTrue(msg.reactions.isEmpty())
+    assertEquals(listOf("❤️"), messages[1].reactions)
+  }
+
+  @Test
+  fun vmMediaFetcherExtractsRelativeAndQueryPaths() {
+    assertEquals(
+      "/tmp/generated_observatory.png",
+      VmMediaFetcher.extractVmFsPath("muse-vm://fs?path=%2Ftmp%2Fgenerated_observatory.png"),
+    )
+    assertEquals(
+      "artifacts/pic.webp",
+      VmMediaFetcher.extractVmFsPath("/fs/read?path=artifacts%2Fpic.webp"),
+    )
+    assertEquals(
+      "artifacts/out.png",
+      VmMediaFetcher.extractVmFsPath("artifacts/out.png"),
+    )
+    assertNull(VmMediaFetcher.extractVmFsPath("https://scontent.xx.fbcdn.net/pic.png"))
   }
 
   @Test

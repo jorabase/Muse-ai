@@ -13,6 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -20,10 +21,12 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +47,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,7 +65,6 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -75,7 +78,6 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -121,10 +123,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.toBitmap
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
+import coil.imageLoader
 import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.example.R
 import com.example.network.workspace.ChatMediaAttachment
 import com.example.network.workspace.ChatMessageItem
@@ -133,8 +138,8 @@ import com.example.ui.theme.MuseBlue
 import com.example.ui.theme.MuseLiveGreen
 import com.example.ui.theme.MuseRed
 import com.example.ui.theme.museColors
+import java.io.ByteArrayOutputStream
 import java.net.URI
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -149,6 +154,7 @@ fun MuseChatScreen(
   uiState: MuseWorkspaceUiState,
   onComposerChange: (String) -> Unit,
   onSend: (String?) -> Unit,
+  onStopSending: () -> Unit,
   onPickPhotoUri: (android.net.Uri) -> Unit,
   onCapturedBitmap: (android.graphics.Bitmap) -> Unit,
   onRemovePendingPhoto: (android.net.Uri) -> Unit,
@@ -265,7 +271,6 @@ fun MuseChatScreen(
       if (uiState.isLoadingMessages && uiState.activeMessages.isEmpty()) {
         CircularProgressIndicator(color = MuseBlue)
       } else if (uiState.activeMessages.isEmpty() && !uiState.isSending) {
-        // Calm minimal empty state with glowing avatar + quick starter prompts
         Column(
           modifier = Modifier
             .widthIn(max = 460.dp)
@@ -307,50 +312,44 @@ fun MuseChatScreen(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
           )
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            listOf(
-              "Plan my day",
-              "Summarize recent updates",
-              "Brainstorm ideas",
-            ).forEach { starter ->
-              Surface(
-                onClick = { onSend(starter) },
-                shape = CircleShape,
-                color = MaterialTheme.museColors.cardWhite,
-                border = BorderStroke(1.dp, MaterialTheme.museColors.softDivider),
-                shadowElevation = 1.dp,
-              ) {
-                Row(
-                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                  verticalAlignment = Alignment.CenterVertically,
-                  horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                  Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MuseBlue, modifier = Modifier.size(15.dp))
-                  Text(starter, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                }
-              }
-            }
-          }
         }
       } else {
         LazyColumn(
           state = listState,
           contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
           modifier = Modifier
             .widthIn(max = 760.dp)
             .fillMaxSize(),
         ) {
-          items(uiState.activeMessages, key = { it.id }) { msg ->
+          itemsIndexed(uiState.activeMessages, key = { _, msg -> msg.id }) { index, msg ->
+            val prev = uiState.activeMessages.getOrNull(index - 1)
+            val showTimestampHeader = prev == null || (msg.timestampMs - prev.timestampMs) > 5 * 60_000L
+            if (showTimestampHeader) {
+              val headerLabel = remember(msg.timestampMs) {
+                SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(msg.timestampMs))
+              }
+              Text(
+                text = headerLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(vertical = 4.dp),
+              )
+            }
             ChatMessageBubble(
               message = msg,
               onAttachmentClick = { att -> lightboxItem = att to msg.id },
               onOpenBrowserUrl = onOpenCloudBrowser,
               onQuickReplyClick = { onSend(it) },
+              onReplyClick = {
+                val snippet = msg.text.trim().take(80)
+                if (snippet.isNotEmpty()) {
+                  onComposerChange("\"$snippet\"\n")
+                }
+              },
               onCopyClick = { clipboard.setText(AnnotatedString(msg.text)) },
               onShareClick = {
                 val shareBody = msg.shareUrl ?: msg.text
@@ -382,6 +381,7 @@ fun MuseChatScreen(
                   onAttachmentClick = { att -> lightboxItem = att to "streaming_now" },
                   onOpenBrowserUrl = onOpenCloudBrowser,
                   onQuickReplyClick = {},
+                  onReplyClick = {},
                   onCopyClick = {},
                   onShareClick = {},
                   onDeleteClick = {},
@@ -568,13 +568,33 @@ fun MuseChatScreen(
               )
             }
 
-            if (uiState.composerText.isNotBlank() || uiState.pendingPhotos.isNotEmpty()) {
+            if (uiState.isSending) {
+              Surface(
+                onClick = {
+                  attachMenuExpanded = false
+                  onStopSending()
+                },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                  .size(40.dp)
+                  .testTag("stop_sending_button"),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = "Stop generating",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                  )
+                }
+              }
+            } else if (uiState.composerText.isNotBlank() || uiState.pendingPhotos.isNotEmpty()) {
               Surface(
                 onClick = {
                   attachMenuExpanded = false
                   onSend(null)
                 },
-                enabled = !uiState.isSending,
                 shape = CircleShape,
                 color = MuseBlue,
                 modifier = Modifier
@@ -778,13 +798,14 @@ private fun StreamingStatusPill(
   }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ChatMessageBubble(
   message: ChatMessageItem,
   onAttachmentClick: (ChatMediaAttachment) -> Unit,
   onOpenBrowserUrl: (String) -> Unit,
   onQuickReplyClick: (String) -> Unit,
+  onReplyClick: () -> Unit,
   onCopyClick: () -> Unit,
   onShareClick: () -> Unit,
   onDeleteClick: () -> Unit,
@@ -792,212 +813,276 @@ private fun ChatMessageBubble(
   val extended = MaterialTheme.museColors
   val isUser = message.role == ChatRole.USER
   val detectedUrls = remember(message.text) { extractUrlsFromText(message.text) }
+  var menuExpanded by remember { mutableStateOf(false) }
 
   Column(
     modifier = Modifier.fillMaxWidth(),
     horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
   ) {
-    val timeLabel = remember(message.timestampMs) {
-      SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(message.timestampMs))
-    }
-
     if (isUser) {
-      Box(contentAlignment = Alignment.BottomEnd) {
-        Surface(
-          shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
-          color = extended.userBubbleBg,
-          modifier = Modifier.widthIn(max = 560.dp),
-        ) {
-          Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            message.attachments.forEach { att ->
-              GeneratedMediaCard(attachment = att, onClick = { onAttachmentClick(att) })
-            }
-            if (message.text.isNotBlank()) {
-              Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = extended.userBubbleFg,
-              )
-            }
-          }
-        }
-        Surface(
-          shape = CircleShape,
-          color = MaterialTheme.museColors.cardWhite,
-          shadowElevation = 1.dp,
-          modifier = Modifier
-            .padding(end = 6.dp, bottom = 4.dp)
-            .size(18.dp),
-        ) {
-          Box(contentAlignment = Alignment.Center) {
-            Icon(Icons.Rounded.WavingHand, contentDescription = null, tint = MuseBlue, modifier = Modifier.size(11.dp))
-          }
-        }
-      }
-      Text(
-        text = timeLabel,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(top = 3.dp, end = 6.dp),
-      )
-    } else {
-      Column(
-        modifier = Modifier.widthIn(max = 600.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        if (message.attachments.isNotEmpty()) {
-          message.attachments.forEach { att ->
-            GeneratedMediaCard(attachment = att, onClick = { onAttachmentClick(att) })
-          }
-        }
-
-        if (message.text.isNotBlank() || message.isStreaming) {
+      Box {
+        Column(horizontalAlignment = Alignment.End) {
           Surface(
-            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
-            color = if (message.isError) MaterialTheme.colorScheme.errorContainer else extended.assistantBubbleBg,
-            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 6.dp),
+            color = extended.userBubbleBg,
+            modifier = Modifier
+              .widthIn(max = 560.dp)
+              .combinedClickable(
+                onClick = {},
+                onLongClick = { menuExpanded = true },
+              ),
           ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              message.attachments.forEach { att ->
+                GeneratedMediaCard(attachment = att, onClick = { onAttachmentClick(att) })
+              }
               if (message.text.isNotBlank()) {
-                SelectionContainer {
-                  Text(
-                    text = message.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (message.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
-                  )
-                }
-              }
-              if (message.isStreaming) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MuseBlue)
-                  Text("Streaming response…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-              }
-            }
-          }
-        }
-
-        // Browser Tool Card & Sources Chips (Batch 2 Pages 21-22, 26, 28)
-        if (detectedUrls.isNotEmpty() && !message.isStreaming) {
-          val primaryUrl = detectedUrls.first()
-          val host = runCatching { URI(primaryUrl).host ?: primaryUrl }.getOrDefault(primaryUrl)
-          Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = Color(0xFFEAF0FA),
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-              Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                Icon(Icons.Rounded.Language, contentDescription = null, tint = MuseBlue, modifier = Modifier.size(20.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                  Text("Browser", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF111214))
-                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MuseLiveGreen, modifier = Modifier.size(14.dp))
-                    Text(
-                      text = "Completed · $host",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = Color(0xFF555963),
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                }
-              }
-              Surface(
-                onClick = { onOpenBrowserUrl(primaryUrl) },
-                shape = CircleShape,
-                color = Color.White,
-                modifier = Modifier.fillMaxWidth(),
-              ) {
-                Row(
-                  modifier = Modifier.padding(vertical = 10.dp),
-                  horizontalArrangement = Arrangement.Center,
-                  verticalAlignment = Alignment.CenterVertically,
-                ) {
-                  Text("Open browser", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = Color(0xFF111214))
-                  Spacer(Modifier.width(6.dp))
-                  Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = Color(0xFF111214), modifier = Modifier.size(15.dp))
-                }
-              }
-            }
-          }
-
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            Text(
-              text = "Sources:",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.align(Alignment.CenterVertically),
-            )
-            detectedUrls.take(3).forEachIndexed { idx, link ->
-              Surface(
-                onClick = { onOpenBrowserUrl(link) },
-                shape = CircleShape,
-                color = MaterialTheme.museColors.cardWhite,
-              ) {
                 Text(
-                  text = "[${idx + 1}]",
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.SemiBold,
-                  color = MuseBlue,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                  text = message.text,
+                  style = MaterialTheme.typography.bodyLarge,
+                  color = extended.userBubbleFg,
                 )
               }
             }
           }
-        }
-
-        if (!message.isStreaming) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-          ) {
-            Text(
-              text = timeLabel,
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.padding(end = 6.dp),
-            )
-            IconButton(onClick = onCopyClick, modifier = Modifier.size(30.dp)) {
-              Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy message", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            IconButton(onClick = onShareClick, modifier = Modifier.size(30.dp)) {
-              Icon(Icons.Rounded.Share, contentDescription = "Share message", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (!message.isError) {
-              IconButton(onClick = onDeleteClick, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete message", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+          if (message.reactions.isNotEmpty()) {
+            Row(
+              modifier = Modifier.padding(top = 2.dp, end = 4.dp),
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              message.reactions.forEach { emoji ->
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.museColors.cardWhite,
+                  shadowElevation = 1.dp,
+                ) {
+                  Text(
+                    text = emoji,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  )
+                }
               }
             }
           }
         }
+        DropdownMenu(
+          expanded = menuExpanded,
+          onDismissRequest = { menuExpanded = false },
+          containerColor = MaterialTheme.museColors.cardWhite,
+        ) {
+          DropdownMenuItem(
+            text = { Text("Reply") },
+            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null) },
+            onClick = { menuExpanded = false; onReplyClick() },
+          )
+          if (message.text.isNotBlank()) {
+            DropdownMenuItem(
+              text = { Text("Copy") },
+              leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+              onClick = { menuExpanded = false; onCopyClick() },
+            )
+            DropdownMenuItem(
+              text = { Text("Share") },
+              leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+              onClick = { menuExpanded = false; onShareClick() },
+            )
+          }
+          DropdownMenuItem(
+            text = { Text("Delete", color = MuseRed) },
+            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MuseRed) },
+            onClick = { menuExpanded = false; onDeleteClick() },
+          )
+        }
       }
-    }
+    } else {
+      Box {
+        Column(
+          modifier = Modifier.widthIn(max = 600.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          if (message.attachments.isNotEmpty()) {
+            message.attachments.forEach { att ->
+              GeneratedMediaCard(attachment = att, onClick = { onAttachmentClick(att) })
+            }
+          }
 
-    if (message.quickReplies.isNotEmpty()) {
-      Spacer(Modifier.height(6.dp))
-      FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-      ) {
-        message.quickReplies.forEach { reply ->
-          Surface(
-            onClick = { onQuickReplyClick(reply) },
-            shape = CircleShape,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            color = MaterialTheme.museColors.cardWhite,
-          ) {
-            Text(
-              text = reply,
-              style = MaterialTheme.typography.labelMedium,
-              color = MaterialTheme.colorScheme.onSurface,
-              modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+          if (message.text.isNotBlank() || message.isStreaming || message.quickReplies.isNotEmpty()) {
+            Surface(
+              shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 20.dp),
+              color = if (message.isError) MaterialTheme.colorScheme.errorContainer else extended.assistantBubbleBg,
+              modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                  enabled = !message.isStreaming,
+                  onClick = {},
+                  onLongClick = { menuExpanded = true },
+                ),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (message.text.isNotBlank()) {
+                  SelectionContainer {
+                    Text(
+                      text = message.text,
+                      style = MaterialTheme.typography.bodyLarge,
+                      color = if (message.isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                    )
+                  }
+                }
+                if (message.quickReplies.isNotEmpty() && !message.isStreaming) {
+                  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    message.quickReplies.forEach { reply ->
+                      Surface(
+                        onClick = { onQuickReplyClick(reply) },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        color = MaterialTheme.museColors.cardWhite.copy(alpha = 0.72f),
+                        modifier = Modifier.fillMaxWidth(),
+                      ) {
+                        Text(
+                          text = reply,
+                          style = MaterialTheme.typography.bodyMedium,
+                          fontWeight = FontWeight.Medium,
+                          color = MaterialTheme.colorScheme.onSurface,
+                          textAlign = TextAlign.Center,
+                          modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
+                      }
+                    }
+                  }
+                }
+                if (message.isStreaming) {
+                  Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = MuseBlue)
+                    Text("Streaming response…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                  }
+                }
+              }
+            }
+          }
+
+          if (message.reactions.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+              message.reactions.forEach { emoji ->
+                Surface(
+                  shape = CircleShape,
+                  color = MaterialTheme.museColors.cardWhite,
+                  shadowElevation = 1.dp,
+                ) {
+                  Text(
+                    text = emoji,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                  )
+                }
+              }
+            }
+          }
+
+          // Browser Tool Card & Sources Chips (Batch 2 Pages 21-22, 26, 28)
+          if (detectedUrls.isNotEmpty() && !message.isStreaming) {
+            val primaryUrl = detectedUrls.first()
+            val host = runCatching { URI(primaryUrl).host ?: primaryUrl }.getOrDefault(primaryUrl)
+            Surface(
+              shape = RoundedCornerShape(18.dp),
+              color = Color(0xFFEAF0FA),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                  Icon(Icons.Rounded.Language, contentDescription = null, tint = MuseBlue, modifier = Modifier.size(20.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text("Browser", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF111214))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                      Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MuseLiveGreen, modifier = Modifier.size(14.dp))
+                      Text(
+                        text = "Completed · $host",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFF555963),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                }
+                Surface(
+                  onClick = { onOpenBrowserUrl(primaryUrl) },
+                  shape = CircleShape,
+                  color = Color.White,
+                  modifier = Modifier.fillMaxWidth(),
+                ) {
+                  Row(
+                    modifier = Modifier.padding(vertical = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text("Open browser", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = Color(0xFF111214))
+                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = Color(0xFF111214), modifier = Modifier.size(15.dp))
+                  }
+                }
+              }
+            }
+
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Text(
+                text = "Sources:",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.CenterVertically),
+              )
+              detectedUrls.take(3).forEachIndexed { idx, link ->
+                Surface(
+                  onClick = { onOpenBrowserUrl(link) },
+                  shape = CircleShape,
+                  color = MaterialTheme.museColors.cardWhite,
+                ) {
+                  Text(
+                    text = "[${idx + 1}]",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MuseBlue,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                  )
+                }
+              }
+            }
+          }
+        }
+
+        DropdownMenu(
+          expanded = menuExpanded,
+          onDismissRequest = { menuExpanded = false },
+          containerColor = MaterialTheme.museColors.cardWhite,
+        ) {
+          DropdownMenuItem(
+            text = { Text("Reply") },
+            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = null) },
+            onClick = { menuExpanded = false; onReplyClick() },
+          )
+          if (message.text.isNotBlank()) {
+            DropdownMenuItem(
+              text = { Text("Copy") },
+              leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+              onClick = { menuExpanded = false; onCopyClick() },
+            )
+            DropdownMenuItem(
+              text = { Text("Share") },
+              leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+              onClick = { menuExpanded = false; onShareClick() },
+            )
+          }
+          if (!message.isError) {
+            DropdownMenuItem(
+              text = { Text("Delete", color = MuseRed) },
+              leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MuseRed) },
+              onClick = { menuExpanded = false; onDeleteClick() },
             )
           }
         }
@@ -1201,7 +1286,17 @@ private fun extractUrlsFromText(text: String): List<String> {
 private suspend fun saveImageToMediaStore(context: Context, imageUrl: String, fileName: String): Boolean =
   withContext(Dispatchers.IO) {
     runCatching {
-      val bytes = URL(imageUrl).openStream().use { it.readBytes() }
+      val result = context.imageLoader.execute(
+        ImageRequest.Builder(context)
+          .data(imageUrl)
+          .allowHardware(false)
+          .build(),
+      )
+      val drawable = (result as? SuccessResult)?.drawable ?: return@withContext false
+      val bitmap = drawable.toBitmap()
+      val outStream = ByteArrayOutputStream()
+      bitmap.compress(Bitmap.CompressFormat.PNG, 100, outStream)
+      val bytes = outStream.toByteArray()
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         val values = ContentValues().apply {
           put(MediaStore.Downloads.DISPLAY_NAME, fileName)

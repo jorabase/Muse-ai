@@ -2,6 +2,7 @@ package com.example.network.workspace
 
 import com.example.network.hatch.VmMediaFetcher
 import java.util.UUID
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +22,7 @@ import kotlinx.serialization.json.longOrNull
  */
 object MuseJsonParsers {
 
+  private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
   private val markdownImageRegex = Regex("""!\[([^]]*)]\(([^)\s]+)(?:\s+"[^"]*")?\)""")
   private val sandboxLinkRegex = Regex("""\((sandbox:[^)\s]+|/tmp/[^)\s]+|/home/[^)\s]+|/workspace/[^)\s]+|/artifacts/[^)\s]+)\)""")
 
@@ -215,6 +217,8 @@ object MuseJsonParsers {
     val shareId = obj.str("share_id", "shortcode")
     val shareUrl = obj.str("share_url") ?: shareId?.let { "https://muse.ai/share/m/$it" }
 
+    val reactions = parseReactions(obj)
+
     return ChatMessageItem(
       id = id,
       role = role,
@@ -222,9 +226,33 @@ object MuseJsonParsers {
       timestampMs = ts,
       attachments = dedupedMedia,
       quickReplies = quickReplies.distinct(),
+      reactions = reactions,
       shareUrl = shareUrl,
       isStreaming = false,
     )
+  }
+
+  private fun parseReactions(obj: JsonObject): List<String> {
+    val result = mutableListOf<String>()
+    obj["reactions"]?.let { el ->
+      when (el) {
+        is JsonArray -> el.forEach { item ->
+          val r = (item as? JsonPrimitive)?.contentOrNull
+            ?: (item as? JsonObject)?.str("emoji", "reaction", "type", "value")
+          if (!r.isNullOrBlank()) result.add(r)
+        }
+        is JsonObject -> el.entries.forEach { (k, _) ->
+          if (k.isNotBlank()) result.add(k)
+        }
+        is JsonPrimitive -> el.contentOrNull?.takeIf { it.isNotBlank() }?.let { result.add(it) }
+      }
+    }
+    obj["reaction"]?.let { el ->
+      val single = (el as? JsonPrimitive)?.contentOrNull
+        ?: (el as? JsonObject)?.str("emoji", "reaction", "type", "value")
+      if (!single.isNullOrBlank()) result.add(single)
+    }
+    return result.distinct()
   }
 
   /**
@@ -243,6 +271,12 @@ object MuseJsonParsers {
       }
       is JsonPrimitive -> {
         val raw = element.contentOrNull?.trim().orEmpty()
+        if ((raw.startsWith("{") && raw.endsWith("}")) || (raw.startsWith("[") && raw.endsWith("]"))) {
+          val nested = runCatching { lenientJson.parseToJsonElement(raw) }.getOrNull()
+          if (nested != null) {
+            extractMediaFromElement(nested, out, depth + 1)
+          }
+        }
         maybeAddMediaString(raw, null, null, out)
       }
       is JsonObject -> {
@@ -326,6 +360,11 @@ object MuseJsonParsers {
     if (raw.isBlank()) return
     val clean = raw.removePrefix("sandbox:")
     val lower = clean.lowercase()
+    val looksLikeRelativeImg = lower.endsWith(".png") ||
+      lower.endsWith(".jpg") ||
+      lower.endsWith(".jpeg") ||
+      lower.endsWith(".webp") ||
+      lower.endsWith(".gif")
     val looksValid = lower.startsWith("data:image/") ||
       lower.startsWith("muse-vm://") ||
       lower.startsWith("http://") ||
@@ -336,14 +375,16 @@ object MuseJsonParsers {
       lower.startsWith("/tmp/") ||
       lower.startsWith("/home/") ||
       lower.startsWith("/workspace/") ||
-      lower.startsWith("/artifacts/")
+      lower.startsWith("/artifacts/") ||
+      lower.startsWith("artifacts/") ||
+      looksLikeRelativeImg
 
     if (!looksValid) return
 
     val resolvedUrl = when {
       lower.startsWith("/api/") -> "https://muse.ai$clean"
-      lower.startsWith("/") -> VmMediaFetcher.toVmUri(clean)
-      else -> clean
+      lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("data:") || lower.startsWith("muse-vm://") -> clean
+      else -> VmMediaFetcher.toVmUri(clean)
     }
 
     val mime = mimeHint?.takeIf { it.isNotBlank() } ?: guessMimeFromPath(clean)
@@ -362,7 +403,7 @@ object MuseJsonParsers {
           url = resolvedUrl,
           mimeType = mime,
           title = title,
-          vmPath = if (clean.startsWith("/")) clean else null,
+          vmPath = if (!lower.startsWith("http://") && !lower.startsWith("https://") && !lower.startsWith("data:")) clean else null,
         )
       )
     }

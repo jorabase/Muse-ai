@@ -84,6 +84,7 @@ data class ChatMessageItem(
   val timestampMs: Long = System.currentTimeMillis(),
   val attachments: List<ChatMediaAttachment> = emptyList(),
   val quickReplies: List<String> = emptyList(),
+  val reactions: List<String> = emptyList(),
   val shareUrl: String? = null,
   val isStreaming: Boolean = false,
   val isError: Boolean = false,

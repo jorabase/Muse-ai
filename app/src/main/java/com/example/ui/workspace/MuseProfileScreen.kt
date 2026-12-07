@@ -640,26 +640,29 @@ private fun ProfileIdentityTab(
             .background(Brush.linearGradient(listOf(Color(0xFF8A656B), Color(0xFF5E4348))))
             .padding(16.dp),
         ) {
+          Column(modifier = Modifier.align(Alignment.TopStart)) {
+            Text("SOUL", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+            Text("ACCESS WITH CARE", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f), fontSize = 10.sp)
+          }
+          if (!uiState.soulContent.isNullOrBlank()) {
+            Text(
+              text = uiState.soulContent.lines().firstOrNull { it.isNotBlank() }.orEmpty(),
+              maxLines = 1,
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White.copy(alpha = 0.78f),
+              modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(end = 30.dp),
+            )
+          }
           Icon(
             Icons.Outlined.FavoriteBorder,
             contentDescription = null,
             tint = Color.White.copy(alpha = 0.9f),
             modifier = Modifier
-              .align(Alignment.TopEnd)
+              .align(Alignment.BottomEnd)
               .size(22.dp),
           )
-          Column(modifier = Modifier.align(Alignment.BottomStart)) {
-            Text("SOUL", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
-            Text("ACCESS WITH CARE", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f), fontSize = 10.sp)
-            if (!uiState.soulContent.isNullOrBlank()) {
-              Text(
-                text = uiState.soulContent.lines().firstOrNull().orEmpty(),
-                maxLines = 1,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.75f),
-              )
-            }
-          }
         }
       }
 
@@ -677,26 +680,29 @@ private fun ProfileIdentityTab(
             .background(Brush.linearGradient(listOf(Color(0xFF4F8B6D), Color(0xFF33634B))))
             .padding(16.dp),
         ) {
+          Column(modifier = Modifier.align(Alignment.TopStart)) {
+            Text("MEMORY", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+            Text("ACCESS WITH CARE", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f), fontSize = 10.sp)
+          }
+          if (!uiState.memoryContent.isNullOrBlank()) {
+            Text(
+              text = uiState.memoryContent.lines().firstOrNull { it.isNotBlank() }.orEmpty(),
+              maxLines = 1,
+              style = MaterialTheme.typography.labelSmall,
+              color = Color.White.copy(alpha = 0.78f),
+              modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(end = 30.dp),
+            )
+          }
           Icon(
             Icons.Outlined.ChatBubbleOutline,
             contentDescription = null,
             tint = Color.White.copy(alpha = 0.9f),
             modifier = Modifier
-              .align(Alignment.TopEnd)
+              .align(Alignment.BottomEnd)
               .size(22.dp),
           )
-          Column(modifier = Modifier.align(Alignment.BottomStart)) {
-            Text("MEMORY", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
-            Text("ACCESS WITH CARE", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f), fontSize = 10.sp)
-            if (!uiState.memoryContent.isNullOrBlank()) {
-              Text(
-                text = uiState.memoryContent.lines().firstOrNull().orEmpty(),
-                maxLines = 1,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White.copy(alpha = 0.75f),
-              )
-            }
-          }
         }
       }
     }

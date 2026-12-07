@@ -300,11 +300,13 @@ private fun MuseSettingsRootScreen(
 
   val accountData = (uiState.accountOverview as? SectionLoadState.Ready)?.data
   val usage = uiState.tokenUsage
-  val planLabel = accountData?.planName?.ifBlank { null } ?: "Free plan"
-  val tokensUsed = usage?.tokensUsed ?: 0L
-  val tokensLimit = usage?.tokensLimit?.takeIf { it > 0L } ?: 1_000_000L
-  val usageFraction = (tokensUsed.toFloat() / tokensLimit.toFloat()).coerceIn(0f, 1f)
-  val usagePct = (usageFraction * 100f).toInt()
+  val planLabel = accountData?.planName?.ifBlank { null } ?: "Muse Account"
+  val tokensUsed = usage?.tokensUsed
+  val tokensLimit = usage?.tokensLimit?.takeIf { it > 0L }
+  val usageFraction = if (tokensUsed != null && tokensLimit != null) {
+    (tokensUsed.toFloat() / tokensLimit.toFloat()).coerceIn(0f, 1f)
+  } else null
+  val usagePct = usageFraction?.let { (it * 100f).toInt() }
 
   Column(
     modifier = Modifier
@@ -351,37 +353,43 @@ private fun MuseSettingsRootScreen(
             verticalAlignment = Alignment.CenterVertically,
           ) {
             Text(planLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(
-              text = "${usagePct}%",
-              style = MaterialTheme.typography.labelLarge,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (usagePct != null) {
+              Text(
+                text = "$usagePct%",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          if (usageFraction != null) {
+            LinearProgressIndicator(
+              progress = { usageFraction },
+              color = MuseBlue,
+              trackColor = MaterialTheme.museColors.assistantBubbleBg,
+              modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(CircleShape),
             )
           }
-          LinearProgressIndicator(
-            progress = { usageFraction },
-            color = MuseBlue,
-            trackColor = MaterialTheme.museColors.assistantBubbleBg,
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(6.dp)
-              .clip(CircleShape),
-          )
-          if (usage != null) {
+          if (usage != null && (usage.activeModel.isNotBlank() || (tokensUsed != null && tokensLimit != null))) {
             val extraLabel = if (usage.activeModel.isNotBlank()) {
-              "Additional tokens · ${usage.activeModel}"
+              "Model · ${usage.activeModel}"
             } else {
-              "Additional tokens"
+              "Token usage"
             }
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
               Text(extraLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              Text(
-                text = "${tokensUsed} / ${tokensLimit}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-              )
+              if (tokensUsed != null && tokensLimit != null) {
+                Text(
+                  text = "$tokensUsed / $tokensLimit",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
             }
           }
           Button(
@@ -599,7 +607,8 @@ private fun MuseSettingsRootScreen(
       title = { Text("Muse Plan & Tokens", fontWeight = FontWeight.Bold) },
       text = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text("Current plan: $planLabel ($usagePct% used)", style = MaterialTheme.typography.bodyMedium)
+          val summaryText = if (usagePct != null) "Current plan: $planLabel ($usagePct% used)" else "Current plan: $planLabel"
+          Text(summaryText, style = MaterialTheme.typography.bodyMedium)
           Text(gqlText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { workspaceViewModel.probeGraphQl("iac") }, shape = CircleShape) {
@@ -786,11 +795,17 @@ fun SettingsTopBar(
       text = title,
       style = MaterialTheme.typography.titleLarge,
       fontWeight = FontWeight.Bold,
+      textAlign = TextAlign.Center,
       maxLines = 1,
       overflow = TextOverflow.Ellipsis,
       modifier = Modifier.weight(1f),
     )
-    trailingContent?.invoke()
+    if (trailingContent != null) {
+      Spacer(Modifier.width(12.dp))
+      trailingContent.invoke()
+    } else {
+      Spacer(Modifier.width(56.dp))
+    }
   }
 }
 

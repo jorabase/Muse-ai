@@ -84,6 +84,9 @@ class HatchAuthRepository(context: Context) {
   private var bearerToken: String? = null
 
   @Volatile
+  private var abraTokenOnly: String? = null
+
+  @Volatile
   private var lastLandingReferer: String = "$BASE_MUSE_URL/"
 
   @Volatile
@@ -98,6 +101,7 @@ class HatchAuthRepository(context: Context) {
       sessionStore.snapshot()
     }
     nativeCsrfToken = snap.nativeCsrf.ifBlank { null }
+    abraTokenOnly = snap.abraAccessToken.ifBlank { null }
     bearerToken = snap.abraAccessToken.ifBlank { snap.frlAccessToken.ifBlank { null } }
   }
 
@@ -175,6 +179,9 @@ class HatchAuthRepository(context: Context) {
 
   fun currentBearerToken(): String? = bearerToken
 
+  fun currentAbraToken(): String? =
+    abraTokenOnly?.takeIf { it.isNotBlank() && !it.startsWith("FRL", ignoreCase = true) }
+
   fun resolveActiveCsrfToken(): String? {
     val cookieVal = cookieJar.getCookieValue("hatch_native_auth_csrf", "muse.ai") ?: return nativeCsrfToken
     val prefix = cookieVal.substringBefore(".").takeIf { it.isNotBlank() }
@@ -189,6 +196,7 @@ class HatchAuthRepository(context: Context) {
     cookieJar.clearAll()
     nativeCsrfToken = null
     bearerToken = null
+    abraTokenOnly = null
     lastLandingReferer = "$BASE_MUSE_URL/"
     lastPostAuthReferer = "$BASE_MUSE_URL/"
     sessionStore.clearAuthSession()
@@ -212,6 +220,9 @@ class HatchAuthRepository(context: Context) {
       val parsed = jsonCodec.decodeFromString<AuthStartResponseJson>(raw)
       if (!parsed.accessToken.isNullOrBlank()) {
         bearerToken = parsed.accessToken
+        if (!parsed.accessToken.startsWith("FRL", ignoreCase = true)) {
+          abraTokenOnly = parsed.accessToken
+        }
       }
       HatchAuthOutcome.Success(parsed, code, raw)
     }
@@ -454,6 +465,7 @@ class HatchAuthRepository(context: Context) {
     ) { code, raw ->
       val parsed = jsonCodec.decodeFromString<AuthRegisterCompletionResponseJson>(raw)
       if (!parsed.abraAccessToken.isNullOrBlank()) {
+        abraTokenOnly = parsed.abraAccessToken
         bearerToken = parsed.abraAccessToken
       } else if (!parsed.frlAccessToken.isNullOrBlank()) {
         bearerToken = parsed.frlAccessToken
@@ -784,6 +796,7 @@ class HatchAuthRepository(context: Context) {
     val abraId = creds.abraUserId ?: creds.authMetaSession?.abraUserId
 
     if (!abraToken.isNullOrBlank()) {
+      abraTokenOnly = abraToken
       bearerToken = abraToken
     } else if (!frlToken.isNullOrBlank()) {
       bearerToken = frlToken
