@@ -2,20 +2,13 @@
 -keepattributes *Annotation*,InnerClasses
 -dontnote kotlinx.serialization.SerializationKt
 
--keep,includedescriptorclasses class com.example.network.**$$serializer { *; }
--keepclassmembers class com.example.network.** {
+-keep,includedescriptorclasses class com.example.**$$serializer { *; }
+-keepclassmembers class com.example.** {
     *** Companion;
 }
--keepclasseswithmembers class com.example.network.** {
+-keepclasseswithmembers class com.example.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
-
-# Keep Navigation Compose @Serializable route keys
--keep,includedescriptorclasses class com.example.RouteEmail { *; }
--keep,includedescriptorclasses class com.example.RouteOtp** { *; }
--keep,includedescriptorclasses class com.example.RouteAccountSelection { *; }
--keep,includedescriptorclasses class com.example.RouteRegisterCompletion { *; }
--keep,includedescriptorclasses class com.example.RouteDashboard { *; }
 
 # Suppress optional JVM/platform warnings from OkHttp & Kotlin stdlib in R8
 -dontwarn org.conscrypt.**

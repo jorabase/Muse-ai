@@ -318,9 +318,9 @@ class MuseWorkspaceRepository(
     while (System.currentTimeMillis() < maxDeadlineMs) {
       val now = System.currentTimeMillis()
       if (sawMessageDone) {
-        if (messageDoneAtMs == null) messageDoneAtMs = now
+        val doneAt = messageDoneAtMs ?: now.also { messageDoneAtMs = it }
         val trailingWindow = if (looksLikeImagePrompt || sawToolOrPresentationActivity) 3_500L else 1_200L
-        if (now - lastEventAtMs >= trailingWindow && now - (messageDoneAtMs ?: now) >= trailingWindow) {
+        if (now - lastEventAtMs >= trailingWindow && now - doneAt >= trailingWindow) {
           break
         }
       } else if ((deltaText.isNotEmpty() || streamedAttachments.isNotEmpty()) && now - lastEventAtMs >= 8_000L) {
