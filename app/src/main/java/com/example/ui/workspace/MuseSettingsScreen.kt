@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -83,10 +85,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.pm.ShortcutInfoCompat
@@ -917,18 +922,31 @@ fun MuseInviteFriendsBottomSheet(
         .fillMaxWidth()
         .padding(horizontal = 22.dp)
         .padding(bottom = 26.dp),
-      verticalArrangement = Arrangement.spacedBy(16.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+      Image(
+        painter = painterResource(R.drawable.img_invite_friends_characters_1796656914953),
+        contentDescription = "Invite friends illustration",
+        contentScale = ContentScale.Crop,
+        modifier = Modifier
+          .fillMaxWidth()
+          .height(144.dp)
+          .clip(RoundedCornerShape(22.dp))
+          .border(1.dp, MaterialTheme.museColors.softDivider, RoundedCornerShape(22.dp)),
+      )
+
       Text("Invite friends", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
       Text(
         text = "48 hours · 1B tokens · $remainingText",
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
       )
 
       if (shareCode != null) {
         Surface(
-          shape = RoundedCornerShape(16.dp),
+          shape = RoundedCornerShape(18.dp),
           color = MaterialTheme.museColors.assistantBubbleBg,
           modifier = Modifier.fillMaxWidth(),
         ) {
@@ -958,15 +976,20 @@ fun MuseInviteFriendsBottomSheet(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceAround,
       ) {
-        InviteShareButton("Share", Icons.Rounded.Share) { shareViaPackage(null) }
-        InviteShareButton("Messages", Icons.Rounded.Sms) { shareViaPackage(null) }
-        InviteShareButton("WhatsApp", Icons.Rounded.Forum) { shareViaPackage("com.whatsapp") }
-        InviteShareButton("Messenger", Icons.Rounded.Forum) { shareViaPackage("com.facebook.orca") }
+        InviteShareButton("Share", Icons.Rounded.Share, MuseBlue, Color.White) { shareViaPackage(null) }
+        InviteShareButton("Messages", Icons.Rounded.Sms, Color(0xFF2B6F56), Color.White) { shareViaPackage(null) }
+        InviteShareButton("WhatsApp", Icons.Rounded.Forum, Color(0xFF25D366), Color.White) { shareViaPackage("com.whatsapp") }
+        InviteShareButton("Messenger", Icons.Rounded.Forum, Color(0xFF0084FF), Color.White) { shareViaPackage("com.facebook.orca") }
       }
 
       HorizontalDivider(color = MaterialTheme.museColors.softDivider)
 
-      Text("Redeem a code", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+      Text(
+        text = "Redeem a code",
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth(),
+      )
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -1002,6 +1025,8 @@ fun MuseInviteFriendsBottomSheet(
 private fun InviteShareButton(
   label: String,
   icon: ImageVector,
+  containerColor: Color,
+  iconTint: Color,
   onClick: () -> Unit,
 ) {
   Column(
@@ -1013,11 +1038,12 @@ private fun InviteShareButton(
   ) {
     Surface(
       shape = CircleShape,
-      color = MaterialTheme.museColors.assistantBubbleBg,
+      color = containerColor,
+      shadowElevation = 2.dp,
       modifier = Modifier.size(52.dp),
     ) {
       Box(contentAlignment = Alignment.Center) {
-        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+        Icon(icon, contentDescription = label, tint = iconTint, modifier = Modifier.size(22.dp))
       }
     }
     Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)

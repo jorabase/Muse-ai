@@ -1,5 +1,6 @@
 package com.example
 
+import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -7,43 +8,74 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.Coil
 import coil.ImageLoader
 import com.example.network.hatch.VmMediaFetcher
+import com.example.network.workspace.WorkspaceTab
+import com.example.system.MuseBiometricAuthenticator
 import com.example.ui.auth.AccountSelectionScreen
 import com.example.ui.auth.AuthRootDestination
 import com.example.ui.auth.AuthViewModel
@@ -56,7 +88,10 @@ import com.example.ui.auth.PasswordVerificationScreen
 import com.example.ui.auth.RegisterCompletionScreen
 import com.example.ui.auth.TwoFactorScreen
 import com.example.ui.inspector.LiveApiInspectorPane
+import com.example.ui.theme.MuseBlue
+import com.example.ui.theme.MuseRed
 import com.example.ui.theme.MuseTheme
+import com.example.ui.theme.museColors
 import com.example.ui.workspace.MuseWorkspaceShell
 import com.example.ui.workspace.MuseWorkspaceViewModel
 import kotlinx.coroutines.launch
@@ -86,14 +121,40 @@ class MainActivity : ComponentActivity() {
 
     setContent {
       val workspaceState by workspaceViewModel.uiState.collectAsStateWithLifecycle()
+      val lifecycleOwner = LocalLifecycleOwner.current
+      var isBiometricUnlocked by rememberSaveable { mutableStateOf(!workspaceState.appLockRequired) }
+
+      LaunchedEffect(workspaceState.appLockRequired) {
+        if (!workspaceState.appLockRequired) {
+          isBiometricUnlocked = true
+        }
+      }
+
+      DisposableEffect(lifecycleOwner, workspaceState.appLockRequired) {
+        val observer = LifecycleEventObserver { _, event ->
+          if (event == Lifecycle.Event.ON_STOP && workspaceState.appLockRequired) {
+            isBiometricUnlocked = false
+          }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+      }
+
       MuseTheme(
         themeMode = workspaceState.themeMode,
         chatThemeKey = workspaceState.chatThemeKey,
       ) {
-        MuseRootScreen(
-          authViewModel = authViewModel,
-          workspaceViewModel = workspaceViewModel,
-        )
+        Box(modifier = Modifier.fillMaxSize()) {
+          MuseRootScreen(
+            authViewModel = authViewModel,
+            workspaceViewModel = workspaceViewModel,
+          )
+          if (workspaceState.appLockRequired && !isBiometricUnlocked) {
+            MuseAppLockOverlay(
+              onUnlocked = { isBiometricUnlocked = true },
+            )
+          }
+        }
       }
     }
   }
@@ -106,6 +167,22 @@ class MainActivity : ComponentActivity() {
 
   private fun dispatchExternalIntent(intent: Intent?) {
     if (intent == null) return
+    val targetTab = intent.getStringExtra(MuseAssistActivity.EXTRA_TARGET_TAB)
+    val prefillPrompt = intent.getStringExtra(MuseAssistActivity.EXTRA_PREFILL_PROMPT)
+
+    when (targetTab) {
+      "VOICE_CALL" -> workspaceViewModel.openVoiceCall(startImmediately = false)
+      "FEED" -> workspaceViewModel.selectTab(WorkspaceTab.FEED)
+      "GOALS" -> workspaceViewModel.selectTab(WorkspaceTab.GOALS)
+      "IDEAS" -> workspaceViewModel.selectTab(WorkspaceTab.IDEAS)
+      "LIBRARY" -> workspaceViewModel.selectTab(WorkspaceTab.LIBRARY)
+      "SPACES" -> workspaceViewModel.selectTab(WorkspaceTab.SPACES)
+      "MAIN_CHAT" -> workspaceViewModel.selectTab(WorkspaceTab.MAIN_CHAT)
+    }
+    if (!prefillPrompt.isNullOrBlank()) {
+      workspaceViewModel.handleIncomingExternalPrompt(prefillPrompt)
+    }
+
     when (intent.action) {
       Intent.ACTION_SEND -> {
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -356,5 +433,96 @@ private fun MuseRootScreen(
       url = url,
       onClose = authViewModel::dismissCheckpoint,
     )
+  }
+}
+
+@Composable
+private fun MuseAppLockOverlay(
+  onUnlocked: () -> Unit,
+) {
+  val context = LocalContext.current
+  val activity = context as? Activity
+  var authError by remember { mutableStateOf<String?>(null) }
+
+  val triggerPrompt: () -> Unit = {
+    if (activity != null) {
+      authError = null
+      MuseBiometricAuthenticator.authenticate(
+        activity = activity,
+        onSuccess = onUnlocked,
+        onError = { msg -> authError = msg },
+      )
+    } else {
+      onUnlocked()
+    }
+  }
+
+  LaunchedEffect(Unit) {
+    triggerPrompt()
+  }
+
+  Box(
+    modifier = Modifier
+      .fillMaxSize()
+      .background(MaterialTheme.colorScheme.background.copy(alpha = 0.97f))
+      .padding(24.dp),
+    contentAlignment = Alignment.Center,
+  ) {
+    Surface(
+      shape = RoundedCornerShape(28.dp),
+      color = MaterialTheme.museColors.cardWhite,
+      shadowElevation = 6.dp,
+      modifier = Modifier
+        .widthIn(max = 380.dp)
+        .fillMaxWidth(),
+    ) {
+      Column(
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+      ) {
+        Image(
+          painter = painterResource(R.drawable.ic_muse_avatar),
+          contentDescription = stringResource(R.string.app_name),
+          contentScale = ContentScale.Crop,
+          modifier = Modifier
+            .size(72.dp)
+            .clip(CircleShape),
+        )
+        Text(
+          text = stringResource(R.string.app_lock_title),
+          style = MaterialTheme.typography.headlineSmall,
+          fontWeight = FontWeight.Bold,
+        )
+        Text(
+          text = stringResource(R.string.app_lock_subtitle),
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          textAlign = TextAlign.Center,
+        )
+        authError?.let { err ->
+          Text(
+            text = err,
+            style = MaterialTheme.typography.bodySmall,
+            color = MuseRed,
+            textAlign = TextAlign.Center,
+          )
+        }
+        Spacer(Modifier.height(4.dp))
+        Button(
+          onClick = triggerPrompt,
+          shape = CircleShape,
+          colors = ButtonDefaults.buttonColors(containerColor = MuseBlue, contentColor = Color.White),
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp)
+            .testTag("app_lock_unlock_button"),
+        ) {
+          Icon(Icons.Rounded.Fingerprint, contentDescription = null, modifier = Modifier.size(20.dp))
+          Spacer(Modifier.size(8.dp))
+          Text(stringResource(R.string.app_lock_unlock_cta), fontWeight = FontWeight.SemiBold)
+        }
+      }
+    }
   }
 }

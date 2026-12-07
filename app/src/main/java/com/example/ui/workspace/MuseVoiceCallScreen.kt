@@ -4,7 +4,12 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -164,10 +170,17 @@ fun MuseVoiceCallScreen(
       horizontalAlignment = Alignment.CenterHorizontally,
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+      val idlePulse = rememberInfiniteTransition(label = "voice_halo")
+      val ambientScale by idlePulse.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(tween(1700), RepeatMode.Reverse),
+        label = "ambient_scale",
+      )
       Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-          .size(270.dp)
+          .size(286.dp)
           .clickable {
             if (!isLive && !isConnecting) {
               if (hasRecordAudioPermission) onStartCall()
@@ -175,6 +188,20 @@ fun MuseVoiceCallScreen(
             }
           },
       ) {
+        Box(
+          modifier = Modifier
+            .size(276.dp)
+            .scale(if (isLive) animatedScale * 1.06f else ambientScale)
+            .clip(CircleShape)
+            .background(
+              Brush.radialGradient(
+                colors = listOf(
+                  (if (isLive) MuseBlue else Color(0xFF9C7CEB)).copy(alpha = if (isLive) 0.22f else 0.14f),
+                  Color.Transparent,
+                ),
+              ),
+            ),
+        )
         Box(
           modifier = Modifier
             .size(240.dp)
@@ -194,8 +221,8 @@ fun MuseVoiceCallScreen(
             .scale(1f + (micLevel * 0.06f))
             .clip(CircleShape)
             .border(
-              width = if (isLive) 3.dp else 1.dp,
-              color = if (isLive) MuseBlue.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+              width = if (isLive) 3.dp else 1.5.dp,
+              color = if (isLive) MuseBlue.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant,
               shape = CircleShape,
             ),
         )

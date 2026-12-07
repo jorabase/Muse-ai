@@ -79,4 +79,24 @@
     <string name="inspector_all">All</string>
     <string name="inspector_errors">Errors</string>
     <string name="copied_feedback">Copied to clipboard</string>
+
+    <!-- Assist, Biometric Lock & Home-Screen Widgets -->
+    <string name="assist_title">Muse Assistant</string>
+    <string name="app_lock_title">Muse is locked</string>
+    <string name="app_lock_subtitle">Use your device fingerprint, face, or passcode to unlock your Confidential VM workspace.</string>
+    <string name="app_lock_unlock_cta">Unlock with Biometrics</string>
+    <string name="widget_ask_bar_label">Ask Muse Bar</string>
+    <string name="widget_ask_bar_desc">Quick chat &amp; voice launcher bar for Muse</string>
+    <string name="widget_avatar_label">Muse Voice</string>
+    <string name="widget_avatar_desc">Tap Muse avatar to jump into live voice</string>
+    <string name="widget_feed_label">Muse Feed</string>
+    <string name="widget_feed_desc">Open your personalized AI feed briefings</string>
+    <string name="widget_goals_label">Muse Goals</string>
+    <string name="widget_goals_desc">Track active daily and weekly goals</string>
+    <string name="widget_ideas_label">Muse Ideas</string>
+    <string name="widget_ideas_desc">Explore fresh proactive ideas from Muse</string>
+    <string name="widget_space_label">Muse Space</string>
+    <string name="widget_space_desc">Pin a custom Muse Space shortcut to home screen</string>
+    <string name="widget_clock_label">Muse Clock</string>
+    <string name="widget_clock_desc">Clean digital clock with instant Muse launcher</string>
 </resources>

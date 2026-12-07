@@ -73,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +95,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.network.hatch.HatchGatewayStateSnapshot
 import com.example.network.workspace.ChannelStatusItem
@@ -103,6 +107,8 @@ import com.example.network.workspace.MuseVoiceOption
 import com.example.network.workspace.SectionLoadState
 import com.example.network.workspace.StoredCredentialEntry
 import com.example.network.workspace.TravelerProfileData
+import com.example.system.MuseDeviceActions
+import com.example.system.MuseDevicePermissions
 import com.example.ui.theme.MuseBlue
 import com.example.ui.theme.MuseLiveGreen
 import com.example.ui.theme.MuseRed
@@ -1032,6 +1038,29 @@ fun DeviceDetailSubScreen(
   onBack: () -> Unit,
 ) {
   val context = LocalContext.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  var refreshTick by remember { mutableIntStateOf(0) }
+  val specs = remember { MuseDevicePermissions.allSpecs() }
+
+  DisposableEffect(lifecycleOwner) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) {
+        refreshTick++
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+
+  val permissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    refreshTick++
+    if (!granted) {
+      MuseDeviceActions.openAppPermissionSettings(context)
+    }
+  }
+
   Column(
     modifier = Modifier
       .fillMaxSize()
@@ -1058,15 +1087,75 @@ fun DeviceDetailSubScreen(
         DeviceInfoRow("Gateway cycle", "${gatewayState.connection} (#${gatewayState.connectionCycle})")
       }
 
-      OutlinedButton(
-        onClick = {
-          runCatching {
-            val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-              data = android.net.Uri.fromParts("package", context.packageName, null)
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+          text = "Device permissions",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.Bold,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        SettingsGroupedCard {
+          specs.forEachIndexed { idx, spec ->
+            val granted = remember(refreshTick, spec.id) {
+              MuseDevicePermissions.isGranted(context, spec.permission)
             }
-            context.startActivity(i)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                  val perm = spec.permission
+                  if (perm != null && !granted) {
+                    permissionLauncher.launch(perm)
+                  } else {
+                    MuseDeviceActions.openAppPermissionSettings(context)
+                  }
+                }
+                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .testTag("device_perm_${spec.id}"),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+              Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(spec.label, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                  text = spec.subtitle,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Surface(
+                  shape = CircleShape,
+                  color = if (granted) MuseLiveGreen.copy(alpha = 0.14f) else MaterialTheme.museColors.assistantBubbleBg,
+                ) {
+                  Text(
+                    text = if (granted) "Allow" else "Never",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (granted) MuseLiveGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                  )
+                }
+                Icon(
+                  Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(18.dp),
+                )
+              }
+            }
+            if (idx < specs.lastIndex) SettingsGroupDivider()
           }
-        },
+        }
+      }
+
+      OutlinedButton(
+        onClick = { MuseDeviceActions.openAppPermissionSettings(context) },
         shape = CircleShape,
         modifier = Modifier.fillMaxWidth(),
       ) { Text("System App Permissions") }

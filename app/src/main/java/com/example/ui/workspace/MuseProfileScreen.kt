@@ -1,6 +1,11 @@
 package com.example.ui.workspace
 
 import android.content.Intent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -152,17 +157,35 @@ fun MuseProfileScreen(
       }
     }
 
-    // Profile Identity Header
+    // Profile Identity Header with subtle live halo
+    val isOnline = uiState.gatewayState.connection is HatchGatewayConnectionState.Connected
+    val haloAnim = rememberInfiniteTransition(label = "profile_halo")
+    val haloAlpha by haloAnim.animateFloat(
+      initialValue = 0.14f,
+      targetValue = 0.36f,
+      animationSpec = infiniteRepeatable(tween(1800), RepeatMode.Reverse),
+      label = "halo_alpha",
+    )
     Box(contentAlignment = Alignment.BottomEnd) {
-      Image(
-        painter = painterResource(R.drawable.ic_muse_avatar),
-        contentDescription = "Muse avatar",
-        contentScale = ContentScale.Crop,
-        modifier = Modifier
-          .size(90.dp)
-          .clip(CircleShape)
-          .border(2.dp, MaterialTheme.museColors.cardWhite, CircleShape),
-      )
+      Box(contentAlignment = Alignment.Center) {
+        if (isOnline) {
+          Box(
+            modifier = Modifier
+              .size(106.dp)
+              .clip(CircleShape)
+              .background(MuseBlue.copy(alpha = haloAlpha)),
+          )
+        }
+        Image(
+          painter = painterResource(R.drawable.ic_muse_avatar),
+          contentDescription = "Muse avatar",
+          contentScale = ContentScale.Crop,
+          modifier = Modifier
+            .size(92.dp)
+            .clip(CircleShape)
+            .border(2.5.dp, MaterialTheme.museColors.cardWhite, CircleShape),
+        )
+      }
       Surface(
         onClick = { onSelectTab(3) },
         shape = CircleShape,
@@ -187,7 +210,6 @@ fun MuseProfileScreen(
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-      val isOnline = uiState.gatewayState.connection is HatchGatewayConnectionState.Connected
       Box(
         modifier = Modifier
           .size(7.dp)
@@ -523,58 +545,32 @@ private fun ProfileApprovalsTab(
 
 @Composable
 private fun ProfileBrowserTab(onOpenCloudBrowser: () -> Unit) {
-  Column(modifier = Modifier.fillMaxSize()) {
+  Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
     // Pale blue rounded illustration card matching Page 10
     Surface(
-      shape = RoundedCornerShape(24.dp),
+      shape = RoundedCornerShape(26.dp),
       color = Color(0xFFE6EEFA),
+      shadowElevation = 2.dp,
       modifier = Modifier
         .fillMaxWidth()
         .height(250.dp),
     ) {
-      Box(modifier = Modifier.fillMaxSize().padding(18.dp)) {
-        // Miniature browser window illustration
-        Surface(
-          shape = RoundedCornerShape(16.dp),
-          color = Color.White,
-          shadowElevation = 2.dp,
-          modifier = Modifier
-            .align(Alignment.Center)
-            .fillMaxWidth(0.84f)
-            .height(155.dp),
-        ) {
-          Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-              Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFFF6B6B)))
-              Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFFFD166)))
-              Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF06D6A0)))
-            }
-            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-              Image(
-                painter = painterResource(R.drawable.ic_muse_avatar),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(54.dp).clip(CircleShape),
-              )
-            }
-            Box(
-              modifier = Modifier
-                .fillMaxWidth(0.7f)
-                .height(10.dp)
-                .align(Alignment.CenterHorizontally)
-                .clip(CircleShape)
-                .background(Color(0xFFECEFF4)),
-            )
-          }
-        }
+      Box(modifier = Modifier.fillMaxSize()) {
+        Image(
+          painter = painterResource(R.drawable.img_muse_browser_hero_1796656914436),
+          contentDescription = "Muse Cloud Browser preview",
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
 
         Surface(
           onClick = onOpenCloudBrowser,
           shape = CircleShape,
           color = Color.White,
-          shadowElevation = 2.dp,
+          shadowElevation = 4.dp,
           modifier = Modifier
             .align(Alignment.BottomEnd)
+            .padding(16.dp)
             .testTag("profile_open_browser_button"),
         ) {
           Row(

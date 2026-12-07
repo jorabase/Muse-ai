@@ -61,6 +61,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -98,6 +99,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -112,6 +114,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -262,33 +265,76 @@ fun MuseChatScreen(
       if (uiState.isLoadingMessages && uiState.activeMessages.isEmpty()) {
         CircularProgressIndicator(color = MuseBlue)
       } else if (uiState.activeMessages.isEmpty() && !uiState.isSending) {
-        // Calm minimal empty state (no fake hardcoded messages!)
+        // Calm minimal empty state with glowing avatar + quick starter prompts
         Column(
           modifier = Modifier
             .widthIn(max = 460.dp)
             .padding(28.dp),
           horizontalAlignment = Alignment.CenterHorizontally,
-          verticalArrangement = Arrangement.spacedBy(12.dp),
+          verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-          Image(
-            painter = painterResource(R.drawable.ic_muse_avatar),
-            contentDescription = stringResource(R.string.app_name),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-              .size(72.dp)
-              .clip(CircleShape),
-          )
+          Box(contentAlignment = Alignment.Center) {
+            Box(
+              modifier = Modifier
+                .size(104.dp)
+                .clip(CircleShape)
+                .background(
+                  Brush.radialGradient(
+                    colors = listOf(MuseBlue.copy(alpha = 0.22f), Color.Transparent),
+                  ),
+                ),
+            )
+            Image(
+              painter = painterResource(R.drawable.ic_muse_avatar),
+              contentDescription = stringResource(R.string.app_name),
+              contentScale = ContentScale.Crop,
+              modifier = Modifier
+                .size(78.dp)
+                .clip(CircleShape)
+                .border(2.dp, MaterialTheme.museColors.cardWhite, CircleShape),
+            )
+          }
           Text(
             text = "How can Muse help today?",
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
           )
           Text(
             text = "Send a message, share a photo, or start a live voice conversation.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
           )
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            listOf(
+              "Plan my day",
+              "Summarize recent updates",
+              "Brainstorm ideas",
+            ).forEach { starter ->
+              Surface(
+                onClick = { onSend(starter) },
+                shape = CircleShape,
+                color = MaterialTheme.museColors.cardWhite,
+                border = BorderStroke(1.dp, MaterialTheme.museColors.softDivider),
+                shadowElevation = 1.dp,
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MuseBlue, modifier = Modifier.size(15.dp))
+                  Text(starter, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                }
+              }
+            }
+          }
         }
       } else {
         LazyColumn(
